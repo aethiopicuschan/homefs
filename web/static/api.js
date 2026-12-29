@@ -86,7 +86,9 @@ export const login = (username, password) =>
 export const logout = () =>
 	request("POST", "api/logout", { body: {}, authHandler: false });
 
-/** GET /api/me -> {username, readOnly, maxUploadSize}. */
+/**
+ * GET /api/me -> {username, readOnly, maxUploadSize, publicURL, publicEnabled}.
+ */
 export const me = () => request("GET", "api/me", { authHandler: false });
 
 /** GET /api/list?path= -> {path, entries}. */
@@ -112,6 +114,23 @@ export const remove = (paths) =>
 
 /** GET /api/usage -> {total, free, used}; 501 when unsupported. */
 export const usage = () => request("GET", "api/usage");
+
+/**
+ * POST /api/shares {path, expiresIn, password, maxDownloads} -> 201 {share}.
+ * expiresIn is in seconds (0 = never), maxDownloads 0 = unlimited.
+ */
+export const createShare = ({ path, expiresIn, password, maxDownloads }) =>
+	request("POST", "api/shares", {
+		body: { path, expiresIn, password, maxDownloads },
+	});
+
+/** GET /api/shares[?path=] -> {shares, publicURL} for the user's home. */
+export const listShares = (path) =>
+	request("GET", "api/shares", { params: { path } });
+
+/** POST /api/shares/revoke {id} -> 204. */
+export const revokeShare = (id) =>
+	request("POST", "api/shares/revoke", { body: { id } });
 
 /** URL that downloads a file, or a directory as a zip archive. */
 export const downloadURL = (path) => `api/download${query({ path })}`;

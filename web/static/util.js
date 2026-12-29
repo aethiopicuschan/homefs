@@ -128,6 +128,28 @@ const ICONS = {
 	alert: ["M12 8v5", "M12 16.5v.01", "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z"],
 	info: ["M12 11v5", "M12 7.5v.01", "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z"],
 	retry: ["M4 12a8 8 0 1 0 2.34-5.66", "M4 4v5h5"],
+	link: [
+		"M10 13a5 5 0 0 0 7.07.07l3-3a5 5 0 0 0-7.07-7.07l-1.5 1.5",
+		"M14 11a5 5 0 0 0-7.07-.07l-3 3a5 5 0 0 0 7.07 7.07l1.5-1.5",
+	],
+	lock: [
+		"M6 11h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z",
+		"M8 11V7a4 4 0 0 1 8 0v4",
+	],
+	copy: [
+		"M9 9h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1z",
+		"M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
+	],
+	eye: [
+		"M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z",
+		"M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+	],
+	eyeOff: [
+		"M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.2 3.1",
+		"M6.6 6.6C3.7 8.4 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6",
+		"M9.9 9.9a3 3 0 0 0 4.2 4.2",
+		"M3 3l18 18",
+	],
 };
 
 /** Returns an inline SVG icon (decorative, hidden from assistive technology). */
@@ -195,6 +217,30 @@ export function formatDate(value) {
 export function formatDateLong(value) {
 	const d = parseDate(value);
 	return d ? longDate.format(d) : "";
+}
+
+const relative = new Intl.RelativeTimeFormat(lang, { numeric: "auto" });
+const RELATIVE_UNITS = [
+	["year", 365 * 24 * 3600],
+	["month", 30 * 24 * 3600],
+	["day", 24 * 3600],
+	["hour", 3600],
+	["minute", 60],
+];
+
+/**
+ * Formats value relative to now ("in 3 days", "2 hours ago"); returns '' for
+ * missing or invalid dates.
+ */
+export function formatRelative(value, now = Date.now()) {
+	const d = parseDate(value);
+	if (!d) return "";
+	const seconds = (d.getTime() - now) / 1000;
+	for (const [unit, size] of RELATIVE_UNITS) {
+		if (Math.abs(seconds) >= size)
+			return relative.format(Math.round(seconds / size), unit);
+	}
+	return relative.format(Math.round(seconds / 60), "minute");
 }
 
 /** Natural, case-insensitive name comparison in the UI language. */

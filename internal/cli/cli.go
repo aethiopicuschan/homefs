@@ -36,6 +36,9 @@ type app struct {
 	readPassword PasswordReader
 	// onListen, if set, is called with the bound address once serve listens.
 	onListen func(net.Addr)
+	// onPublicListen, if set, is called with the bound address of the public
+	// listener (before onListen).
+	onPublicListen func(net.Addr)
 
 	// ctx is the context of the running command.
 	ctx   context.Context

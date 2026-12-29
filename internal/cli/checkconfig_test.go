@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -68,6 +69,49 @@ func TestCheckConfig(t *testing.T) {
 			vars:       func(string) map[string]string { return nil },
 			wantCode:   0,
 			wantStdout: []string{"tls:             " + filepath.FromSlash("/c.pem") + ", " + filepath.FromSlash("/k.pem")},
+		},
+		{
+			name:     "public listener",
+			content:  validConfig("/srv/data", "[public]\nlisten = \"127.0.0.1:8081\"\nurl = \"https://share.example.com/\"\ntrust_proxy = true\n"),
+			args:     func(dir string) []string { return []string{"-config", filepath.Join(dir, "config.toml")} },
+			vars:     func(string) map[string]string { return nil },
+			wantCode: 0,
+			wantStdout: []string{
+				"public:          127.0.0.1:8081 (url: https://share.example.com, trust_proxy: true)\n",
+				"shares:          " + filepath.Join(filepath.FromSlash("/srv/data"), ".homefs-shares.json") + "\n",
+			},
+		},
+		{
+			name:       "public listener without url",
+			content:    validConfig("/srv/data", "[public]\nlisten = \"127.0.0.1:8081\"\n"),
+			args:       func(dir string) []string { return []string{"-config", filepath.Join(dir, "config.toml")} },
+			vars:       func(string) map[string]string { return nil },
+			wantCode:   0,
+			wantStdout: []string{"public:          127.0.0.1:8081 (url: not set, trust_proxy: false)\n"},
+		},
+		{
+			name:       "public url only",
+			content:    validConfig("/srv/data", "[public]\nurl = \"http://nas.local:8080\"\n"),
+			args:       func(dir string) []string { return []string{"-config", filepath.Join(dir, "config.toml")} },
+			vars:       func(string) map[string]string { return nil },
+			wantCode:   0,
+			wantStdout: []string{"public:          no listener (url: http://nas.local:8080)\n"},
+		},
+		{
+			name:       "public disabled",
+			content:    validConfig("/srv/data", ""),
+			args:       func(dir string) []string { return []string{"-config", filepath.Join(dir, "config.toml")} },
+			vars:       func(string) map[string]string { return nil },
+			wantCode:   0,
+			wantStdout: []string{"public:          disabled"},
+		},
+		{
+			name:       "public listener clashes with listen",
+			content:    strings.Replace(validConfig("/srv/data", "[public]\nlisten = \"127.0.0.1:8080\"\n"), `listen = "127.0.0.1:0"`, `listen = ":8080"`, 1),
+			args:       func(dir string) []string { return []string{"-config", filepath.Join(dir, "config.toml")} },
+			vars:       func(string) map[string]string { return nil },
+			wantCode:   1,
+			wantStderr: "must differ from listen",
 		},
 		{
 			name:       "invalid config",

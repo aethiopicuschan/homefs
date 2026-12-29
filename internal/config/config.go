@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -59,6 +61,71 @@ func (t TLSConfig) Enabled() bool {
 	return t.CertFile != "" && t.KeyFile != ""
 }
 
+// PublicConfig configures the optional public listener, which serves nothing
+// but share links and is meant to be reached from the Internet through a
+// tunnel (e.g. Cloudflare Tunnel or Tailscale Funnel).
+type PublicConfig struct {
+	// Listen is the address of the public listener. Empty disables it; share
+	// links are then only reachable through the main listener.
+	Listen string `toml:"listen"`
+	// URL is the absolute base URL (scheme and host only) under which the
+	// public listener is reachable, used to build share links. Optional.
+	URL string `toml:"url"`
+	// TrustProxy makes the public listener trust X-Forwarded-For and
+	// X-Forwarded-Proto, like the top-level trust_proxy does for the main
+	// listener.
+	TrustProxy bool `toml:"trust_proxy"`
+}
+
+// Enabled reports whether the public listener is configured.
+func (p PublicConfig) Enabled() bool {
+	return p.Listen != ""
+}
+
+// BaseURL returns URL without trailing slashes.
+func (p PublicConfig) BaseURL() string {
+	return strings.TrimRight(p.URL, "/")
+}
+
+// validatePublicURL checks that raw is an absolute http(s) URL consisting of
+// a scheme and a host only (a trailing slash is allowed).
+func validatePublicURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("public.url: %w", err)
+	}
+	switch {
+	case u.Scheme != "http" && u.Scheme != "https":
+		return fmt.Errorf("public.url %q must start with http:// or https://", raw)
+	case u.Host == "" || u.Hostname() == "":
+		return fmt.Errorf("public.url %q must contain a host", raw)
+	case u.User != nil:
+		return fmt.Errorf("public.url %q must not contain user information", raw)
+	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(raw, "?#"):
+		return fmt.Errorf("public.url %q must not contain a query or fragment", raw)
+	case strings.Trim(u.Path, "/") != "":
+		return fmt.Errorf("public.url %q must not contain a path: share links are served at /share/ of the host", raw)
+	}
+	return nil
+}
+
+// sameListenAddr reports whether two listen addresses certainly collide:
+// they use the same (non-zero) port on the same host, or at least one of
+// them listens on all interfaces.
+func sameListenAddr(a, b string) bool {
+	ha, pa, errA := net.SplitHostPort(a)
+	hb, pb, errB := net.SplitHostPort(b)
+	if errA != nil || errB != nil {
+		return a == b
+	}
+	// Port 0 picks a free port for each listener.
+	if pa != pb || pa == "0" {
+		return false
+	}
+	wildcard := func(h string) bool { return h == "" || h == "0.0.0.0" || h == "::" }
+	return ha == hb || wildcard(ha) || wildcard(hb)
+}
+
 // MaxUserNameLength is the maximum length of a user name in bytes.
 const MaxUserNameLength = 255
 
@@ -83,13 +150,14 @@ func (u User) HomeDir() string {
 
 // Config is the homefs configuration.
 type Config struct {
-	Listen        string    `toml:"listen"`
-	DataDir       string    `toml:"data_dir"`
-	MaxUploadSize int64     `toml:"max_upload_size"`
-	SessionTTL    Duration  `toml:"session_ttl"`
-	TrustProxy    bool      `toml:"trust_proxy"`
-	TLS           TLSConfig `toml:"tls"`
-	Users         []User    `toml:"users"`
+	Listen        string       `toml:"listen"`
+	DataDir       string       `toml:"data_dir"`
+	MaxUploadSize int64        `toml:"max_upload_size"`
+	SessionTTL    Duration     `toml:"session_ttl"`
+	TrustProxy    bool         `toml:"trust_proxy"`
+	TLS           TLSConfig    `toml:"tls"`
+	Public        PublicConfig `toml:"public"`
+	Users         []User       `toml:"users"`
 }
 
 // User returns the user with the given name.
@@ -119,6 +187,14 @@ func (c *Config) Validate() error {
 	}
 	if (c.TLS.CertFile == "") != (c.TLS.KeyFile == "") {
 		errs = append(errs, errors.New("tls.cert_file and tls.key_file must be set together"))
+	}
+	if c.Public.Listen != "" && sameListenAddr(c.Public.Listen, c.Listen) {
+		errs = append(errs, fmt.Errorf("public.listen %q must differ from listen %q", c.Public.Listen, c.Listen))
+	}
+	if c.Public.URL != "" {
+		if err := validatePublicURL(c.Public.URL); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if len(c.Users) == 0 {
 		errs = append(errs, errors.New("at least one [[users]] entry is required"))
@@ -247,6 +323,7 @@ func Parse(data []byte, getenv func(string) string) (*Config, error) {
 			return nil, fmt.Errorf("tls.key_file: %w", err)
 		}
 	}
+	cfg.Public.URL = cfg.Public.BaseURL()
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
@@ -304,6 +381,18 @@ trust_proxy = false
 # [tls]
 # cert_file = "/etc/homefs/cert.pem"
 # key_file = "/etc/homefs/key.pem"
+
+# Share links for single files. Without [public] they work on the address
+# above only (e.g. your LAN). To share over the Internet without exposing
+# HomeFS itself, run a separate public listener that serves nothing but share
+# pages, and point a tunnel (Cloudflare Tunnel, Tailscale Funnel) at it. It
+# always speaks plain HTTP, so keep it on localhost.
+# [public]
+# listen = "127.0.0.1:8081"
+# # Base URL of the tunnel, used to build the links (scheme and host only).
+# url = "https://share.example.com"
+# # Trust X-Forwarded-For/-Proto on the public listener (set for tunnels).
+# trust_proxy = true
 
 # Users allowed to log in. Generate hashes with ` + "`homefs hash-password`" + `.
 [[users]]

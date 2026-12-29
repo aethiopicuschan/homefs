@@ -1,6 +1,7 @@
 package server
 
 import (
+	"io"
 	"mime"
 	"net/http"
 	"path"
@@ -142,13 +143,20 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
+	serveFile(w, r, f, e, q.Get("inline") == "1")
+}
 
+// serveFile sends the regular file f described by e, as an attachment or,
+// if inline is set and the type is safe to display, inline. Range and
+// conditional requests are supported. The caller sets the download CSP.
+func serveFile(w http.ResponseWriter, r *http.Request, f io.ReadSeeker, e storage.Entry, inline bool) {
 	disposition, ctype := "attachment", attachmentType(e.Name)
-	if q.Get("inline") == "1" {
+	if inline {
 		if t := inlineType(e.Name); t != "" {
 			disposition, ctype = "inline", t
 		}
 	}
+	h := w.Header()
 	h.Set("Content-Type", ctype)
 	h.Set("Content-Disposition", contentDisposition(disposition, e.Name))
 	http.ServeContent(w, r, e.Name, e.ModTime, f)

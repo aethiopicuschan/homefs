@@ -2,8 +2,10 @@ package cli
 
 import (
 	"fmt"
+	"path/filepath"
 
 	"github.com/aethiopicuschan/homefs/internal/config"
+	"github.com/aethiopicuschan/homefs/internal/share"
 )
 
 func (a *app) checkConfig(args []string) int {
@@ -37,6 +39,19 @@ func (a *app) checkConfig(args []string) int {
 	} else {
 		fmt.Fprintf(w, "  tls:             disabled\n")
 	}
+	switch {
+	case cfg.Public.Enabled():
+		url := cfg.Public.BaseURL()
+		if url == "" {
+			url = "not set"
+		}
+		fmt.Fprintf(w, "  public:          %s (url: %s, trust_proxy: %t)\n", cfg.Public.Listen, url, cfg.Public.TrustProxy)
+	case cfg.Public.URL != "":
+		fmt.Fprintf(w, "  public:          no listener (url: %s)\n", cfg.Public.BaseURL())
+	default:
+		fmt.Fprintf(w, "  public:          disabled (share links work on listen only)\n")
+	}
+	fmt.Fprintf(w, "  shares:          %s\n", filepath.Join(cfg.DataDir, share.FileName))
 	fmt.Fprintf(w, "  users:           %d\n", len(cfg.Users))
 	for _, u := range cfg.Users {
 		mode := "read-write"

@@ -11,12 +11,14 @@ import {
 } from "./ui.js";
 import { UploadQueue } from "./uploads.js";
 import {
+	baseName,
 	collator,
 	debounce,
 	displayPath,
 	fileKind,
 	formatDate,
 	formatDateLong,
+	formatRelative,
 	formatSize,
 	h,
 	hydrateIcons,
@@ -31,9 +33,18 @@ import {
 
 const SORT_STORAGE_KEY = "homefs.sort";
 const TEXT_PREVIEW_LIMIT = 512 * 1024;
+const DAY = 24 * 3600;
+const SHARE_EXPIRY_CHOICES = [
+	{ seconds: DAY, label: "expiry1d" },
+	{ seconds: 7 * DAY, label: "expiry7d", default: true },
+	{ seconds: 30 * DAY, label: "expiry30d" },
+	{ seconds: 0, label: "expiryNever" },
+];
+const SHARE_MAX_DOWNLOADS = 1_000_000;
+const SHARE_PASSWORD_MAX_BYTES = 72; // bcrypt limit
 
 const state = {
-	user: null, // {username, readOnly, maxUploadSize}
+	user: null, // {username, readOnly, maxUploadSize, publicURL, publicEnabled}
 	// Name of the user whose files the UI state below belongs to. It survives
 	// an expired session, so that signing in again as the same user keeps the
 	// current folder, but signing in as someone else starts afresh.
@@ -49,6 +60,9 @@ const state = {
 	listSeq: 0,
 	searchSeq: 0,
 	busy: 0,
+	shares: [], // active share links of the home (ShareView objects)
+	sharesSeq: 0,
+	pendingSelect: null, // path to select once its folder has been listed
 };
 
 const el = {};
@@ -85,6 +99,8 @@ function cacheElements() {
 		selectionBar: "selection-bar",
 		selectionCount: "selection-count",
 		selDownload: "sel-download",
+		selShare: "sel-share",
+		sharesBtn: "shares-btn",
 		selRename: "sel-rename",
 		selMove: "sel-move",
 		selDelete: "sel-delete",
@@ -291,6 +307,8 @@ function onLoggedIn(me) {
 		username: String(me?.username ?? ""),
 		readOnly: Boolean(me?.readOnly),
 		maxUploadSize: Math.max(0, Number(me?.maxUploadSize) || 0),
+		publicURL: typeof me?.publicURL === "string" ? me.publicURL : "",
+		publicEnabled: Boolean(me?.publicEnabled),
 	};
 	// Each user has their own files: never show (or keep uploading) what
 	// belonged to the previous user.
@@ -348,6 +366,9 @@ function resetUserState() {
 	state.search = null;
 	state.selected.clear();
 	state.anchor = null;
+	state.sharesSeq++;
+	state.shares = [];
+	state.pendingSelect = null;
 	el.searchInput.value = "";
 	el.tbody.replaceChildren();
 	el.usage.hidden = true;
@@ -361,6 +382,7 @@ function resetUserState() {
 
 async function loadDir(p, { keepSelection = false } = {}) {
 	const seq = ++state.listSeq;
+	loadShares();
 	setBusy(1);
 	try {
 		const res = await api.list(p);
@@ -375,6 +397,12 @@ async function loadDir(p, { keepSelection = false } = {}) {
 		} else {
 			state.selected.clear();
 			state.anchor = null;
+		}
+		const pending = state.pendingSelect;
+		state.pendingSelect = null;
+		if (pending && state.entries.some((e) => e.path === pending)) {
+			state.selected.add(pending);
+			state.anchor = pending;
 		}
 	} catch (err) {
 		if (seq !== state.listSeq) return;
@@ -391,8 +419,10 @@ async function loadDir(p, { keepSelection = false } = {}) {
 }
 
 function refresh() {
-	if (state.search)
+	if (state.search) {
+		loadShares();
 		return runSearch(state.search.query, { keepSelection: true });
+	}
 	return loadDir(state.path, { keepSelection: true });
 }
 
@@ -644,6 +674,10 @@ function renderRow(entry) {
 			triggerDownload(entry),
 		),
 	];
+	if (canWrite() && !entry.isDir)
+		actions.push(
+			rowAction("link", t("shareItem", entry.name), () => shareEntry(entry)),
+		);
 	if (canWrite()) {
 		actions.push(
 			rowAction("edit", t("renameItem", entry.name), () => renameEntry(entry)),
@@ -681,7 +715,7 @@ function renderRow(entry) {
 		h(
 			"td",
 			{ class: "col-name" },
-			nameButton,
+			h("div", { class: "name-line" }, nameButton, shareBadge(entry)),
 			h(
 				"div",
 				{ class: "row-meta" },
@@ -717,6 +751,40 @@ function renderRow(entry) {
 		),
 	);
 	return tr;
+}
+
+/** Badge shown next to files with active share links, or null. */
+function shareBadge(entry) {
+	if (entry.isDir || !state.shares.some((s) => s.path === entry.path))
+		return null;
+	return h(
+		"button",
+		{
+			type: "button",
+			class: "share-badge",
+			"aria-label": `${t("hasShares")}: ${entry.name}`,
+			title: t("hasShares"),
+			onclick: (ev) => {
+				ev.stopPropagation();
+				openSharesDialog(entry);
+			},
+		},
+		icon("link"),
+	);
+}
+
+/** Adds or removes share badges in the rendered rows without re-rendering. */
+function updateShareBadges() {
+	const byPath = new Map(visibleEntries().map((e) => [e.path, e]));
+	for (const tr of el.tbody.rows) {
+		const line = tr.querySelector(".name-line");
+		const entry = byPath.get(tr.dataset.path);
+		if (!line || !entry) continue;
+		const badge = shareBadge(entry);
+		const current = line.querySelector(".share-badge");
+		if (current && !badge) current.remove();
+		else if (!current && badge) line.append(badge);
+	}
 }
 
 function rowAction(iconName, label, handler, extraClass = "") {
@@ -779,6 +847,8 @@ function updateSelectionUI() {
 	el.selectionBar.hidden = n === 0;
 	el.selectionCount.textContent = t("selectedCount", n);
 	el.selRename.hidden = n !== 1 || !canWrite();
+	const [single] = n === 1 ? selectedEntries() : [];
+	el.selShare.hidden = !single || single.isDir || !canWrite();
 }
 
 // ---------------------------------------------------------------------------
@@ -1031,6 +1101,523 @@ function pickFolder({ title, start, exclude }) {
 		});
 		load(start);
 	});
+}
+
+// ---------------------------------------------------------------------------
+// Share links
+
+let uidSeq = 0;
+const uid = (prefix) => `${prefix}-${++uidSeq}`;
+
+/** Reloads the share links of the home and updates the badges in the list. */
+async function loadShares() {
+	if (!state.user) return;
+	const seq = ++state.sharesSeq;
+	let shares = [];
+	try {
+		const res = await api.listShares();
+		if (Array.isArray(res?.shares)) shares = res.shares;
+		if (state.user && typeof res?.publicURL === "string")
+			state.user.publicURL = res.publicURL;
+	} catch {
+		// Badges are a convenience: hide them when the list is unavailable.
+	}
+	if (seq !== state.sharesSeq) return;
+	state.shares = shares;
+	updateShareBadges();
+}
+
+/**
+ * Absolute link for a share. The server returns an absolute URL when
+ * [public] url is configured and a path ("/share/<id>") otherwise; the latter
+ * is resolved against the UI's own address and only works on the LAN.
+ */
+function shareLink(share) {
+	const url = String(share?.url ?? "");
+	if (/^https?:\/\//i.test(url)) return { href: url, local: false };
+	try {
+		// Relative to the document so a reverse-proxy path prefix is kept.
+		return {
+			href: new URL(url.replace(/^\/+/, ""), document.baseURI).href,
+			local: true,
+		};
+	} catch {
+		return { href: url, local: true };
+	}
+}
+
+/**
+ * Copies text to the clipboard. Falls back to selecting input and the legacy
+ * copy command, because the Clipboard API is missing on plain-HTTP origins
+ * such as LAN addresses. Resolves to true on success; on failure input stays
+ * selected so the user can copy it by hand.
+ */
+async function copyText(text, input) {
+	try {
+		if (navigator.clipboard && window.isSecureContext) {
+			await navigator.clipboard.writeText(text);
+			return true;
+		}
+	} catch {
+		// Permission denied or unsupported; try the fallback.
+	}
+	input.focus();
+	input.select();
+	try {
+		return document.execCommand("copy");
+	} catch {
+		return false;
+	}
+}
+
+/** A read-only field holding a share link plus its copy button. */
+function shareLinkField(share, { id, compact = false } = {}) {
+	const { href } = shareLink(share);
+	const input = h("input", {
+		id,
+		class: `input share-url${compact ? " compact" : ""}`,
+		type: "text",
+		value: href,
+		readonly: true,
+		spellcheck: "false",
+		"aria-label": compact ? t("shareLink") : null,
+		onfocus: (ev) => ev.target.select(),
+	});
+	const status = h("p", { class: "field-hint", role: "status" });
+	let timer = 0;
+	const label = h("span", { class: "label" }, t("copyLink"));
+	const button = h(
+		"button",
+		{
+			type: "button",
+			class: compact ? "icon-btn small" : "btn",
+			"aria-label": t("copyLink"),
+			title: t("copyLink"),
+			onclick: async () => {
+				const ok = await copyText(href, input);
+				clearTimeout(timer);
+				status.textContent = ok ? t("copied") : t("copyFailed");
+				button.classList.toggle("copied", ok);
+				timer = setTimeout(() => {
+					status.textContent = "";
+					button.classList.remove("copied");
+				}, 2500);
+			},
+		},
+		icon("copy"),
+		compact ? null : label,
+	);
+	return {
+		input,
+		button,
+		node: h(
+			"div",
+			{ class: "share-link" },
+			h("div", { class: "input-group" }, input, button),
+			status,
+		),
+	};
+}
+
+function lanOnlyHint() {
+	return h(
+		"p",
+		{ class: "share-hint" },
+		icon("info"),
+		h("span", {}, t("shareLanOnly")),
+	);
+}
+
+/** Expiry, password and download-limit summary of a share. */
+function shareSummary(share) {
+	const max = Number(share.maxDownloads) || 0;
+	return h(
+		"ul",
+		{ class: "share-summary" },
+		h(
+			"li",
+			{ title: share.expiresAt ? formatDateLong(share.expiresAt) : null },
+			icon("info"),
+			share.expiresAt
+				? t("shareExpiresIn", formatDate(share.expiresAt))
+				: t("shareNoExpiry"),
+		),
+		h(
+			"li",
+			{},
+			icon("lock"),
+			share.hasPassword ? t("shareProtected") : t("shareNoPassword"),
+		),
+		h(
+			"li",
+			{},
+			icon("download"),
+			max > 0 ? t("shareMaxSummary", max) : t("shareUnlimited"),
+		),
+	);
+}
+
+/** Asks for share options and creates a link to a single file. */
+function shareEntry(entry) {
+	if (!canWrite() || !entry || entry.isDir) return;
+	const ids = {
+		expiry: uid("share-expiry"),
+		password: uid("share-password"),
+		passwordHint: uid("share-password-hint"),
+		max: uid("share-max"),
+		maxHint: uid("share-max-hint"),
+		error: uid("share-error"),
+	};
+	const expiry = h(
+		"select",
+		{ id: ids.expiry, class: "input" },
+		SHARE_EXPIRY_CHOICES.map((c) =>
+			h(
+				"option",
+				{ value: String(c.seconds), selected: Boolean(c.default) },
+				t(c.label),
+			),
+		),
+	);
+	const password = h("input", {
+		id: ids.password,
+		class: "input",
+		type: "password",
+		autocomplete: "new-password",
+		spellcheck: "false",
+		"aria-describedby": ids.passwordHint,
+	});
+	const toggle = h(
+		"button",
+		{
+			type: "button",
+			class: "icon-btn small",
+			"aria-label": t("showPassword"),
+			"aria-pressed": "false",
+			title: t("showPassword"),
+			onclick: () => {
+				const show = password.type === "password";
+				password.type = show ? "text" : "password";
+				toggle.setAttribute("aria-pressed", String(show));
+				toggle.title = show ? t("hidePassword") : t("showPassword");
+				toggle.replaceChildren(icon(show ? "eyeOff" : "eye"));
+			},
+		},
+		icon("eye"),
+	);
+	const max = h("input", {
+		id: ids.max,
+		class: "input",
+		type: "text",
+		inputmode: "numeric",
+		autocomplete: "off",
+		placeholder: t("unlimited"),
+		"aria-describedby": ids.maxHint,
+	});
+	const error = h("p", { id: ids.error, class: "field-error", role: "alert" });
+	const submit = h(
+		"button",
+		{ type: "submit", class: "btn primary" },
+		t("createLink"),
+	);
+	for (const input of [password, max])
+		input.addEventListener("input", () => {
+			error.textContent = "";
+			input.removeAttribute("aria-invalid");
+		});
+
+	const fail = (input, message) => {
+		error.textContent = message;
+		if (input) {
+			input.setAttribute("aria-invalid", "true");
+			input.focus();
+		}
+	};
+
+	let busy = false;
+	const dlg = showDialog({
+		title: t("shareTitle", entry.name),
+		className: "dialog-share",
+		body: [
+			h(
+				"div",
+				{ class: "field" },
+				h("label", { for: ids.expiry }, t("shareExpiry")),
+				expiry,
+			),
+			h(
+				"div",
+				{ class: "field" },
+				h("label", { for: ids.password }, t("sharePassword")),
+				h("div", { class: "input-group" }, password, toggle),
+				h(
+					"p",
+					{ id: ids.passwordHint, class: "field-hint" },
+					t("sharePasswordHint"),
+				),
+			),
+			h(
+				"div",
+				{ class: "field" },
+				h("label", { for: ids.max }, t("shareMaxDownloads")),
+				max,
+				h(
+					"p",
+					{ id: ids.maxHint, class: "field-hint" },
+					t("shareMaxDownloadsHint"),
+				),
+			),
+			error,
+		],
+		actions: [
+			h(
+				"button",
+				{ type: "button", class: "btn ghost", onclick: () => dlg.close() },
+				t("cancel"),
+			),
+			submit,
+		],
+		onSubmit: async () => {
+			if (busy) return;
+			const pw = password.value;
+			if (new TextEncoder().encode(pw).length > SHARE_PASSWORD_MAX_BYTES)
+				return fail(password, t("errPasswordTooLong"));
+			const rawMax = max.value.trim();
+			let maxDownloads = 0;
+			if (rawMax) {
+				maxDownloads = /^\d+$/.test(rawMax) ? Number(rawMax) : 0;
+				if (maxDownloads < 1 || maxDownloads > SHARE_MAX_DOWNLOADS)
+					return fail(max, t("errMaxDownloads"));
+			}
+			busy = true;
+			submit.disabled = true;
+			error.textContent = "";
+			try {
+				const res = await api.createShare({
+					path: entry.path,
+					expiresIn: Number(expiry.value) || 0,
+					password: pw,
+					maxDownloads,
+				});
+				dlg.close();
+				if (res?.share) showShareCreated(res.share);
+				loadShares();
+			} catch (err) {
+				if (err instanceof api.APIError && err.status === 401) return;
+				// 409 here means the home has too many links, not that
+				// something already exists.
+				fail(
+					null,
+					err instanceof api.APIError && err.status === 409
+						? t("shareTooMany")
+						: errorMessage(err),
+				);
+			} finally {
+				busy = false;
+				submit.disabled = false;
+			}
+		},
+		initialFocus: expiry,
+	});
+}
+
+/** Shows a freshly created link with a copy button. */
+function showShareCreated(share) {
+	const id = uid("share-url");
+	const field = shareLinkField(share, { id });
+	const done = h("button", { type: "submit", class: "btn primary" }, t("done"));
+	const dlg = showDialog({
+		title: t("shareCreatedTitle"),
+		className: "dialog-share",
+		body: [
+			h(
+				"div",
+				{ class: "field" },
+				h("label", { for: id }, t("shareLink")),
+				field.node,
+			),
+			shareLink(share).local ? lanOnlyHint() : null,
+			shareSummary(share),
+		],
+		actions: [done],
+		onSubmit: () => dlg.close(),
+		initialFocus: field.button,
+	});
+}
+
+/**
+ * Lists the share links of the home, or only those of entry. Every user of
+ * the home sees them; read-only users cannot revoke.
+ */
+function openSharesDialog(entry = null) {
+	let seq = 0;
+	const listEl = h("ul", {
+		class: "share-list",
+		tabindex: "-1",
+		"aria-busy": "true",
+	});
+	const hintEl = h("div", { class: "share-list-hint" });
+	const actions =
+		entry && canWrite()
+			? [
+					h(
+						"button",
+						{
+							type: "button",
+							class: "btn primary",
+							onclick: () => {
+								dlg.close();
+								shareEntry(entry);
+							},
+						},
+						icon("link"),
+						t("createLink"),
+					),
+				]
+			: [];
+	const dlg = showDialog({
+		title: entry ? t("sharedLinksFor", entry.name) : t("sharedLinks"),
+		className: "dialog-shares",
+		body: [hintEl, listEl],
+		actions,
+	});
+
+	async function load({ focus = false } = {}) {
+		const my = ++seq;
+		listEl.setAttribute("aria-busy", "true");
+		if (!listEl.children.length)
+			listEl.replaceChildren(h("li", { class: "share-empty" }, t("loading")));
+		let shares;
+		try {
+			const res = await api.listShares(entry ? entry.path : null);
+			shares = Array.isArray(res?.shares) ? res.shares : [];
+		} catch (err) {
+			if (my !== seq) return;
+			listEl.setAttribute("aria-busy", "false");
+			listEl.replaceChildren(
+				h("li", { class: "share-empty error" }, errorMessage(err)),
+			);
+			return;
+		}
+		if (my !== seq) return;
+		if (entry) shares = shares.filter((s) => s.path === entry.path);
+		listEl.setAttribute("aria-busy", "false");
+		hintEl.replaceChildren(
+			shares.some((s) => shareLink(s).local) ? lanOnlyHint() : "",
+		);
+		if (!shares.length) {
+			listEl.replaceChildren(
+				h(
+					"li",
+					{ class: "share-empty" },
+					icon("link", "status-icon"),
+					h("p", { class: "status-title" }, t("noShares")),
+					canWrite() && !entry
+						? h("p", { class: "status-hint" }, t("noSharesHint"))
+						: null,
+				),
+			);
+		} else {
+			listEl.replaceChildren(...shares.map(renderShareItem));
+		}
+		if (focus) listEl.focus();
+	}
+
+	function renderShareItem(share) {
+		const name = baseName(share.path);
+		const max = Number(share.maxDownloads) || 0;
+		const downloads = Number(share.downloads) || 0;
+		const pathBtn = h(
+			"button",
+			{
+				type: "button",
+				class: "share-path",
+				title: t("openLocation"),
+				onclick: () => {
+					dlg.close();
+					state.pendingSelect = share.path;
+					go(parentPath(share.path));
+				},
+			},
+			icon(fileKind(name, false)),
+			h("span", { class: "share-path-text" }, displayPath(share.path)),
+		);
+		const lock = share.hasPassword
+			? h(
+					"span",
+					{ class: "share-lock", title: t("shareProtected") },
+					icon("lock"),
+					h("span", { class: "visually-hidden" }, t("shareProtected")),
+				)
+			: null;
+		const expires = share.expiresAt
+			? h(
+					"span",
+					{ title: formatDateLong(share.expiresAt) },
+					t("shareExpiresIn", formatRelative(share.expiresAt)),
+				)
+			: h("span", {}, t("shareNoExpiry"));
+		const field = shareLinkField(share, { compact: true });
+		const revoke = canWrite()
+			? h(
+					"button",
+					{
+						type: "button",
+						class: "btn small danger",
+						"aria-label": t("revokeItem", name),
+						title: t("revokeItem", name),
+						onclick: async () => {
+							const ok = await confirmDialog({
+								title: t("revokeTitle"),
+								message: t("revokeMessage", name),
+								confirmLabel: t("revoke"),
+								danger: true,
+							});
+							if (!ok) return;
+							try {
+								await api.revokeShare(share.id);
+								toast(t("revoked"), "success");
+							} catch (err) {
+								reportError(err);
+							}
+							loadShares();
+							if (dlg.open) load({ focus: true });
+						},
+					},
+					t("revoke"),
+				)
+			: null;
+		return h(
+			"li",
+			{ class: "share-item" },
+			h("div", { class: "share-item-head" }, pathBtn, lock),
+			h(
+				"div",
+				{ class: "share-meta" },
+				h(
+					"span",
+					{ title: formatDateLong(share.createdAt) },
+					t("shareCreated", formatDate(share.createdAt)),
+				),
+				expires,
+				h(
+					"span",
+					{},
+					t("shareDownloads", max > 0 ? `${downloads} / ${max}` : downloads),
+				),
+				share.exhausted
+					? h(
+							"span",
+							{ class: "share-used-up", title: t("shareUsedUpHint") },
+							t("shareUsedUp"),
+						)
+					: null,
+			),
+			h("div", { class: "share-item-actions" }, field.node, revoke),
+		);
+	}
+
+	load();
 }
 
 // ---------------------------------------------------------------------------
@@ -1459,6 +2046,11 @@ function bindEvents() {
 	el.selDownload.addEventListener("click", () =>
 		downloadEntries(selectedEntries()),
 	);
+	el.selShare.addEventListener("click", () => {
+		const [entry] = selectedEntries();
+		if (entry && !entry.isDir) shareEntry(entry);
+	});
+	el.sharesBtn.addEventListener("click", () => openSharesDialog());
 	el.selRename.addEventListener("click", () => {
 		const [entry] = selectedEntries();
 		if (entry) renameEntry(entry);

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -54,13 +55,23 @@ func writeCert(t *testing.T, dir string) (certFile, keyFile string) {
 // is called. stop returns the exit code and the log output.
 func startServe(t *testing.T, args []string, vars map[string]string) (addr net.Addr, stop func() (int, string)) {
 	t.Helper()
+	addr, _, stop = startServePublic(t, args, vars)
+	return addr, stop
+}
+
+// startServePublic is like startServe and also returns the address of the
+// public listener (nil if there is none).
+func startServePublic(t *testing.T, args []string, vars map[string]string) (addr, publicAddr net.Addr, stop func() (int, string)) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	addrc := make(chan net.Addr, 1)
+	publicc := make(chan net.Addr, 1)
 	done := make(chan int, 1)
 	var stdout, stderr syncBuffer
 	go func() {
 		done <- cli.RunWithHooks(ctx, args, strings.NewReader(""), &stdout, &stderr, env(vars), cli.Hooks{
-			OnListen: func(a net.Addr) { addrc <- a },
+			OnListen:       func(a net.Addr) { addrc <- a },
+			OnPublicListen: func(a net.Addr) { publicc <- a },
 		})
 	}()
 	select {
@@ -71,6 +82,11 @@ func startServe(t *testing.T, args []string, vars map[string]string) (addr net.A
 	case <-time.After(10 * time.Second):
 		cancel()
 		require.FailNow(t, "serve did not start", stderr.String())
+	}
+	// The public listener is reported before the main one.
+	select {
+	case publicAddr = <-publicc:
+	default:
 	}
 	stopped := false
 	stop = func() (int, string) {
@@ -93,7 +109,7 @@ func startServe(t *testing.T, args []string, vars map[string]string) (addr net.A
 			_, _ = stop()
 		}
 	})
-	return addr, stop
+	return addr, publicAddr, stop
 }
 
 // login signs in to the server at base and returns a client with the session.
@@ -493,6 +509,206 @@ func TestServeErrors(t *testing.T) {
 			var stdout, stderr syncBuffer
 			code := cli.RunWithHooks(ctx, args, strings.NewReader(""), &stdout, &stderr, env(vars), cli.Hooks{
 				OnListen: func(net.Addr) { t.Error("serve must not start listening") },
+			})
+			assert.Equal(t, 1, code)
+			assert.Contains(t, stderr.String(), tt.wantStderr)
+		})
+	}
+}
+
+// createShare shares path through the API of base and returns the share ID
+// and link.
+func createShare(t *testing.T, hc *http.Client, base, path string) (id, link string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, base+"/api/shares", strings.NewReader(`{"path":"`+path+`","maxDownloads":5}`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-HomeFS-Request", "1")
+	resp, err := hc.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var body struct {
+		Share struct {
+			ID  string `json:"id"`
+			URL string `json:"url"`
+		} `json:"share"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	return body.Share.ID, body.Share.URL
+}
+
+// fetch returns the status and body of a GET request.
+func fetch(t *testing.T, target string) (int, string) {
+	t.Helper()
+	hc := &http.Client{Timeout: 5 * time.Second}
+	resp, err := hc.Get(target)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, string(b)
+}
+
+func TestServePublic(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		// public is the [public] table; "" runs without public listener.
+		public      string
+		wantPublic  bool
+		wantURL     string
+		wantWarning bool
+		// wantTrustWarning expects the warning about public.trust_proxy.
+		wantTrustWarning bool
+	}{
+		{
+			name:       "loopback listener",
+			public:     "[public]\nlisten = \"127.0.0.1:0\"\nurl = \"https://share.example.com/\"\ntrust_proxy = true\n",
+			wantPublic: true,
+			wantURL:    "https://share.example.com/share/",
+		},
+		{
+			name:             "loopback listener without trust_proxy",
+			public:           "[public]\nlisten = \"127.0.0.1:0\"\n",
+			wantPublic:       true,
+			wantURL:          "/share/",
+			wantTrustWarning: true,
+		},
+		{
+			name:        "listener on all interfaces",
+			public:      "[public]\nlisten = \":0\"\n",
+			wantPublic:  true,
+			wantURL:     "/share/",
+			wantWarning: true,
+		},
+		{name: "no public listener", wantURL: "/share/"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			data := filepath.Join(dir, "data")
+			writeFile(t, data, "alice/docs/report.txt", "quarterly numbers")
+			p := writeFile(t, dir, "config.toml", validConfig(data, tt.public))
+
+			addr, publicAddr, stop := startServePublic(t, []string{"serve", "-config", p}, nil)
+			base := "http://" + addr.String()
+			id, link := createShare(t, login(t, base, "alice"), base, "docs/report.txt")
+			assert.Equal(t, tt.wantURL+id, link)
+
+			// The main listener serves the UI and the share.
+			code, _ := fetch(t, base+"/")
+			assert.Equal(t, http.StatusOK, code)
+			code, body := fetch(t, base+"/share/"+id+"/download")
+			assert.Equal(t, http.StatusOK, code)
+			assert.Equal(t, "quarterly numbers", body)
+
+			if tt.wantPublic {
+				require.NotNil(t, publicAddr)
+				_, port, err := net.SplitHostPort(publicAddr.String())
+				require.NoError(t, err)
+				pub := "http://127.0.0.1:" + port
+				code, body := fetch(t, pub+"/share/"+id+"/download")
+				assert.Equal(t, http.StatusOK, code)
+				assert.Equal(t, "quarterly numbers", body)
+				for _, target := range []string{"/", "/index.html", "/api/me", "/api/list", "/app.js"} {
+					code, _ := fetch(t, pub+target)
+					assert.Equal(t, http.StatusNotFound, code, target)
+				}
+			} else {
+				assert.Nil(t, publicAddr)
+			}
+
+			code, logs := stop()
+			assert.Equal(t, 0, code, logs)
+			assert.NotContains(t, logs, id, "share IDs must not be logged")
+			assert.Equal(t, tt.wantPublic, strings.Contains(logs, "homefs public listener"), logs)
+			assert.Equal(t, tt.wantWarning, strings.Contains(logs, "not bound to a loopback address"), logs)
+			assert.Equal(t, tt.wantTrustWarning, strings.Contains(logs, "public.trust_proxy is off"), logs)
+			if tt.wantPublic {
+				assert.Contains(t, logs, "addr="+publicAddr.String())
+			}
+
+			// The share survives a restart, with the download counts that
+			// are written in batches saved at shutdown.
+			fi, err := os.Stat(filepath.Join(data, ".homefs-shares.json"))
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+			saved, err := os.ReadFile(filepath.Join(data, ".homefs-shares.json"))
+			require.NoError(t, err)
+			wantDownloads := 1
+			if tt.wantPublic {
+				wantDownloads = 2
+			}
+			assert.Contains(t, string(saved), fmt.Sprintf(`"downloads": %d`, wantDownloads))
+			addr, _, stop = startServePublic(t, []string{"serve", "-config", p}, nil)
+			code, body = fetch(t, "http://"+addr.String()+"/share/"+id+"/download")
+			assert.Equal(t, http.StatusOK, code)
+			assert.Equal(t, "quarterly numbers", body)
+			code, logs = stop()
+			assert.Equal(t, 0, code, logs)
+			// No warning about the share file being an orphan home.
+			assert.NotContains(t, logs, "not the home of any user")
+		})
+	}
+}
+
+func TestServePublicErrors(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		setup      func(t *testing.T, dir string) []string
+		wantStderr string
+	}{
+		{
+			name: "public address in use",
+			setup: func(t *testing.T, dir string) []string {
+				ln, err := net.Listen("tcp", "127.0.0.1:0")
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = ln.Close() })
+				p := writeFile(t, dir, "c.toml", validConfig(filepath.Join(dir, "data"), "[public]\nlisten = \""+ln.Addr().String()+"\"\n"))
+				return []string{"serve", "-config", p}
+			},
+			wantStderr: "public listener:",
+		},
+		{
+			name: "invalid public address",
+			setup: func(t *testing.T, dir string) []string {
+				p := writeFile(t, dir, "c.toml", validConfig(filepath.Join(dir, "data"), "[public]\nlisten = \"invalid:address:x\"\n"))
+				return []string{"serve", "-config", p}
+			},
+			wantStderr: "public listener:",
+		},
+		{
+			name: "public listen equals -listen",
+			setup: func(t *testing.T, dir string) []string {
+				p := writeFile(t, dir, "c.toml", validConfig(filepath.Join(dir, "data"), "[public]\nlisten = \"127.0.0.1:18081\"\n"))
+				return []string{"serve", "-config", p, "-listen", "127.0.0.1:18081"}
+			},
+			wantStderr: "must differ from listen",
+		},
+		{
+			name: "corrupt share file",
+			setup: func(t *testing.T, dir string) []string {
+				writeFile(t, dir, "data/.homefs-shares.json", "{")
+				p := writeFile(t, dir, "c.toml", validConfig(filepath.Join(dir, "data"), ""))
+				return []string{"serve", "-config", p}
+			},
+			wantStderr: ".homefs-shares.json",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			args := tt.setup(t, dir)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			var stdout, stderr syncBuffer
+			code := cli.RunWithHooks(ctx, args, strings.NewReader(""), &stdout, &stderr, env(nil), cli.Hooks{
+				OnListen:       func(net.Addr) { t.Error("serve must not start listening") },
+				OnPublicListen: func(net.Addr) { t.Error("serve must not start the public listener") },
 			})
 			assert.Equal(t, 1, code)
 			assert.Contains(t, stderr.String(), tt.wantStderr)

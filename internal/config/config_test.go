@@ -232,6 +232,26 @@ key_file = "/etc/key.pem"
 				assert.Equal(t, filepath.Join(cwd, "files"), c.DataDir)
 			},
 		},
+		{
+			name:  "public listener",
+			input: "data_dir = \"/d\"\n[public]\nlisten = \"127.0.0.1:8081\"\nurl = \"https://share.example.com//\"\ntrust_proxy = true\n" + users(""),
+			check: func(t *testing.T, c *config.Config) {
+				assert.Equal(t, config.PublicConfig{Listen: "127.0.0.1:8081", URL: "https://share.example.com", TrustProxy: true}, c.Public)
+				assert.True(t, c.Public.Enabled())
+				assert.False(t, c.TrustProxy)
+			},
+		},
+		{
+			name:  "public url without listener",
+			input: "data_dir = \"/d\"\n[public]\nurl = \"http://nas.local:8080\"\n" + users(""),
+			check: func(t *testing.T, c *config.Config) {
+				assert.False(t, c.Public.Enabled())
+				assert.Equal(t, "http://nas.local:8080", c.Public.URL)
+			},
+		},
+		{name: "public listen equals listen", input: "listen = \":9000\"\ndata_dir = \"/d\"\n[public]\nlisten = \"127.0.0.1:9000\"\n" + users(""), wantErr: "must differ from listen"},
+		{name: "public bad url", input: "data_dir = \"/d\"\n[public]\nurl = \"share.example.com\"\n" + users(""), wantErr: "must start with http"},
+		{name: "public unknown key", input: "data_dir = \"/d\"\n[public]\nport = 1\n" + users(""), wantErr: "public.port"},
 		{name: "missing data dir", input: users(""), wantErr: "data_dir is required"},
 		{name: "no users", input: "data_dir = \"/d\"\n", wantErr: "at least one"},
 		{name: "unknown key", input: "data_dir = \"/d\"\nfoo = 1\n" + users(""), wantErr: "unknown config key(s): foo"},
@@ -372,6 +392,29 @@ func TestValidate(t *testing.T) {
 			wantErr: []string{"users[0]: name must not be empty"},
 		},
 		{
+			name: "public listener",
+			mutate: func(c *config.Config) {
+				c.Public = config.PublicConfig{Listen: "127.0.0.1:8081", URL: "https://share.example.com/"}
+			},
+		},
+		{name: "public same address", mutate: func(c *config.Config) { c.Public.Listen = ":8080" }, wantErr: []string{`public.listen ":8080" must differ from listen ":8080"`}},
+		{name: "public same port on wildcard", mutate: func(c *config.Config) { c.Public.Listen = "127.0.0.1:8080" }, wantErr: []string{"must differ from listen"}},
+		{name: "public same port other host", mutate: func(c *config.Config) { c.Listen = "192.168.1.10:8080"; c.Public.Listen = "127.0.0.1:8080" }},
+		{name: "public ipv6 wildcard", mutate: func(c *config.Config) { c.Listen = "[::]:8080"; c.Public.Listen = "127.0.0.1:8080" }, wantErr: []string{"must differ from listen"}},
+		{name: "public and main on random ports", mutate: func(c *config.Config) { c.Listen = "127.0.0.1:0"; c.Public.Listen = "127.0.0.1:0" }},
+		{name: "public same unparsable address", mutate: func(c *config.Config) { c.Listen = "x"; c.Public.Listen = "x" }, wantErr: []string{"must differ from listen"}},
+		{name: "public same host and port", mutate: func(c *config.Config) { c.Listen = "localhost:9000"; c.Public.Listen = "localhost:9000" }, wantErr: []string{"must differ from listen"}},
+		{name: "public url scheme", mutate: func(c *config.Config) { c.Public.URL = "ftp://example.com" }, wantErr: []string{"must start with http:// or https://"}},
+		{name: "public url relative", mutate: func(c *config.Config) { c.Public.URL = "/share" }, wantErr: []string{"must start with http"}},
+		{name: "public url no host", mutate: func(c *config.Config) { c.Public.URL = "https://" }, wantErr: []string{"must contain a host"}},
+		{name: "public url port only", mutate: func(c *config.Config) { c.Public.URL = "https://:443" }, wantErr: []string{"must contain a host"}},
+		{name: "public url user info", mutate: func(c *config.Config) { c.Public.URL = "https://u:p@example.com" }, wantErr: []string{"user information"}},
+		{name: "public url query", mutate: func(c *config.Config) { c.Public.URL = "https://example.com/?a=1" }, wantErr: []string{"query or fragment"}},
+		{name: "public url empty query", mutate: func(c *config.Config) { c.Public.URL = "https://example.com?" }, wantErr: []string{"query or fragment"}},
+		{name: "public url fragment", mutate: func(c *config.Config) { c.Public.URL = "https://example.com#x" }, wantErr: []string{"query or fragment"}},
+		{name: "public url path", mutate: func(c *config.Config) { c.Public.URL = "https://example.com/files" }, wantErr: []string{"must not contain a path"}},
+		{name: "public url unparsable", mutate: func(c *config.Config) { c.Public.URL = "https://exa mple.com" }, wantErr: []string{"public.url"}},
+		{
 			name: "multiple errors joined",
 			mutate: func(c *config.Config) {
 				c.DataDir = ""
@@ -492,6 +535,64 @@ func TestExample(t *testing.T) {
 			require.Len(t, c.Users, 1)
 			assert.Equal(t, tt.user, c.Users[0].Name)
 			assert.Equal(t, testHash, c.Users[0].PasswordHash)
+		})
+	}
+}
+
+func TestExamplePublic(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		uncomment bool
+		want      config.PublicConfig
+	}{
+		{name: "commented out by default"},
+		{name: "uncommented", uncomment: true, want: config.PublicConfig{Listen: "127.0.0.1:8081", URL: "https://share.example.com", TrustProxy: true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			out := config.Example("/d", "admin", testHash)
+			if tt.uncomment {
+				lines := strings.Split(out, "\n")
+				in := false
+				for i, l := range lines {
+					switch {
+					case l == "# [public]":
+						in = true
+					case in && l == "":
+						in = false
+					}
+					if in && !strings.HasPrefix(l, "# # ") {
+						lines[i] = strings.TrimPrefix(l, "# ")
+					}
+				}
+				out = strings.Join(lines, "\n")
+			}
+			c, err := config.Parse([]byte(out), env(nil))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, c.Public)
+		})
+	}
+}
+
+func TestPublicConfig(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		cfg         config.PublicConfig
+		wantEnabled bool
+		wantBase    string
+	}{
+		{name: "empty"},
+		{name: "url only", cfg: config.PublicConfig{URL: "https://a.example/"}, wantBase: "https://a.example"},
+		{name: "listener", cfg: config.PublicConfig{Listen: "127.0.0.1:8081", URL: "http://a.example:81"}, wantEnabled: true, wantBase: "http://a.example:81"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.wantEnabled, tt.cfg.Enabled())
+			assert.Equal(t, tt.wantBase, tt.cfg.BaseURL())
 		})
 	}
 }

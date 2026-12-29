@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/aethiopicuschan/homefs/internal/auth"
 	"github.com/aethiopicuschan/homefs/internal/config"
+	"github.com/aethiopicuschan/homefs/internal/share"
 	"github.com/aethiopicuschan/homefs/internal/storage"
 	"github.com/aethiopicuschan/homefs/web"
 )
@@ -55,6 +57,21 @@ type Server struct {
 	static      fs.FS
 	assets      map[string]asset
 	mux         *http.ServeMux
+
+	shares *share.Store
+	// grants maps the tokens of unlocked password-protected shares to the
+	// share ID.
+	grants *auth.Sessions
+	// unlockIPLimiter and unlockShareLimiter count failed share unlocks per
+	// client IP and per share ID.
+	unlockIPLimiter    *auth.Limiter
+	unlockShareLimiter *auth.Limiter
+	// resumeKey signs the resume tokens of downloads.
+	resumeKey []byte
+	// shareCost is the bcrypt cost of share passwords.
+	shareCost int
+	// publicAssets are the static files served by the public handler.
+	publicAssets map[string]bool
 }
 
 // Option configures a Server.
@@ -84,6 +101,16 @@ func WithStatic(fsys fs.FS) Option {
 	return func(s *Server) {
 		if fsys != nil {
 			s.static = fsys
+		}
+	}
+}
+
+// WithShares sets the store of share links. Without it, shares are kept in
+// memory only and are lost on restart.
+func WithShares(st *share.Store) Option {
+	return func(s *Server) {
+		if st != nil {
+			s.shares = st
 		}
 	}
 }
@@ -118,6 +145,7 @@ func New(cfg *config.Config, homes map[string]*storage.Storage, opts ...Option) 
 		}
 	}
 	s.assets = loadAssets(s.static, s.logger)
+	s.initShares()
 	s.routes()
 	return s
 }
@@ -136,26 +164,62 @@ func (s *Server) routes() {
 	mux.HandleFunc("POST /api/mkdir", s.authed(s.writable(s.handleMkdir)))
 	mux.HandleFunc("POST /api/move", s.authed(s.writable(s.handleMove)))
 	mux.HandleFunc("POST /api/delete", s.authed(s.writable(s.handleDelete)))
+	mux.HandleFunc("GET /api/shares", s.authed(s.handleListShares))
+	mux.HandleFunc("POST /api/shares", s.authed(s.writable(s.handleCreateShare)))
+	mux.HandleFunc("POST /api/shares/revoke", s.authed(s.writable(s.handleRevokeShare)))
 	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})
+	mux.HandleFunc("GET /share/", s.routeShare)
+	mux.HandleFunc("POST /share/", s.routeShare)
 	mux.HandleFunc("GET /", s.handleStatic)
 	s.mux = mux
 }
 
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.serve(w, r, false, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+			if !isSafeMethod(r.Method) && r.Header.Get(CSRFHeader) != "1" {
+				writeError(w, http.StatusForbidden, "missing "+CSRFHeader+" header")
+				return
+			}
+		}
+		s.mux.ServeHTTP(w, r)
+	})
+}
+
+// publicKey marks requests received by the public handler.
+type publicKey struct{}
+
+// isPublic reports whether r was received by the public handler.
+func isPublic(r *http.Request) bool {
+	v, _ := r.Context().Value(publicKey{}).(bool)
+	return v
+}
+
+// serve logs the request, sets the security headers common to every
+// response and calls next. public marks requests of the public handler.
+func (s *Server) serve(w http.ResponseWriter, r *http.Request, public bool, next http.HandlerFunc) {
+	if public {
+		r = r.WithContext(context.WithValue(r.Context(), publicKey{}, true))
+	}
 	start := time.Now()
 	rec := &statusRecorder{ResponseWriter: w}
 	defer func() {
-		s.logger.LogAttrs(r.Context(), slog.LevelInfo, "request",
+		attrs := []slog.Attr{
 			slog.String("method", r.Method),
-			slog.String("path", r.URL.Path),
+			slog.String("path", redactPath(r.URL.Path)),
 			slog.Int("status", rec.status()),
 			slog.Int64("bytes", rec.bytes),
 			slog.Duration("duration", time.Since(start)),
 			slog.String("remote", s.clientIP(r)),
-		)
+		}
+		if public {
+			attrs = append(attrs, slog.Bool("public", true))
+		}
+		s.logger.LogAttrs(r.Context(), slog.LevelInfo, "request", attrs...)
 	}()
 
 	h := rec.Header()
@@ -163,15 +227,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Content-Security-Policy", uiCSP)
-
-	if strings.HasPrefix(r.URL.Path, "/api/") {
-		h.Set("Cache-Control", "no-store")
-		if !isSafeMethod(r.Method) && r.Header.Get(CSRFHeader) != "1" {
-			writeError(rec, http.StatusForbidden, "missing "+CSRFHeader+" header")
-			return
-		}
-	}
-	s.mux.ServeHTTP(rec, r)
+	next(rec, r)
 }
 
 func isSafeMethod(m string) bool {

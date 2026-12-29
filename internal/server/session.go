@@ -47,6 +47,10 @@ type meResponse struct {
 	// MaxUploadSize is the upload request size limit in bytes (0 = none),
 	// so that the UI can reject oversized files before sending them.
 	MaxUploadSize int64 `json:"maxUploadSize"`
+	// PublicURL is the configured base URL of share links ("" if unset).
+	PublicURL string `json:"publicURL"`
+	// PublicEnabled reports whether the public listener is configured.
+	PublicEnabled bool `json:"publicEnabled"`
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +139,13 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	writeJSON(w, http.StatusOK, meResponse{Username: u.Name, ReadOnly: u.ReadOnly, MaxUploadSize: s.cfg.MaxUploadSize})
+	writeJSON(w, http.StatusOK, meResponse{
+		Username:      u.Name,
+		ReadOnly:      u.ReadOnly,
+		MaxUploadSize: s.cfg.MaxUploadSize,
+		PublicURL:     s.cfg.Public.BaseURL(),
+		PublicEnabled: s.cfg.Public.Enabled(),
+	})
 }
 
 // authed requires a valid session and stores the user and the storage of
@@ -180,13 +190,23 @@ func (s *Server) writable(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// trustProxy reports whether forwarding headers are trusted for r: the
+// top-level trust_proxy applies to the main handler, public.trust_proxy to
+// the public one.
+func (s *Server) trustProxy(r *http.Request) bool {
+	if isPublic(r) {
+		return s.cfg.Public.TrustProxy
+	}
+	return s.cfg.TrustProxy
+}
+
 // clientIP returns the client address. When trust_proxy is enabled, it is
 // the rightmost X-Forwarded-For entry, which was added by the reverse proxy
 // itself; entries further left are supplied by the client and can be forged.
 // Otherwise (or if that entry is not an IP address) it is the host of
 // RemoteAddr.
 func (s *Server) clientIP(r *http.Request) string {
-	if s.cfg.TrustProxy {
+	if s.trustProxy(r) {
 		if values := r.Header.Values("X-Forwarded-For"); len(values) > 0 {
 			last := values[len(values)-1]
 			if i := strings.LastIndexByte(last, ','); i >= 0 {
@@ -209,5 +229,5 @@ func (s *Server) isSecure(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	return s.cfg.TrustProxy && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+	return s.trustProxy(r) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
 }

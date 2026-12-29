@@ -1,11 +1,12 @@
 # HomeFS
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-brightgreen?style=flat-square)](/LICENSE)
-[![Release](https://github.com/aethiopicuschan/homefs/actions/workflows/release.yaml/badge.svg)](https://github.com/aethiopicuschan/homefs/actions/workflows/release.yaml)
-[![CI](https://github.com/aethiopicuschan/homefs/actions/workflows/ci.yaml/badge.svg)](https://github.com/aethiopicuschan/homefs/actions/workflows/ci.yaml)
-[![codecov](https://codecov.io/gh/aethiopicuschan/homefs/graph/badge.svg?token=wQFqrxyrgl)](https://codecov.io/gh/aethiopicuschan/homefs)
+[![GitHub Release](https://img.shields.io/github/v/release/aethiopicuschan/homefs?style=flat-square)](https://github.com/aethiopicuschan/homefs/releases)
+[![Docker](https://img.shields.io/docker/v/aethiopicuschan/homefs?style=flat-square&sort=semver&label=Docker)](https://hub.docker.com/r/aethiopicuschan/homefs)
+[![CI](https://img.shields.io/github/actions/workflow/status/aethiopicuschan/homefs/ci.yaml?branch=main&style=flat-square&label=CI)](https://github.com/aethiopicuschan/homefs/actions/workflows/ci.yaml)
+[![codecov](https://img.shields.io/codecov/c/github/aethiopicuschan/homefs?style=flat-square&label=codecov)](https://codecov.io/gh/aethiopicuschan/homefs)
 
-HomeFS is a minimum filer server for home servers. It supports basic file operations such as upload, download, and delete. It is designed to be lightweight and easy to deploy on home servers, making it a convenient solution for personal file management.
+HomeFS is a minimum filer server for home servers. It supports basic file operations such as upload, download, delete and share. It is designed to be lightweight and easy to deploy on home servers, making it a convenient solution for personal file management.
 
 ## Supported OS
 
@@ -62,6 +63,7 @@ The image runs as UID/GID 10001 and listens on port 8080. Check the file with `d
 - Preview images, videos, audio, PDFs and text files in the browser.
 - Create folders, rename, move and delete files, and search file names recursively.
 - Disk usage display.
+- Share links for single files, with optional expiry, password and download limit. A separate public-only listener lets you share them over the Internet through Cloudflare Tunnel or Tailscale Funnel without exposing HomeFS itself.
 - Multiple users with bcrypt-hashed passwords. Each user has their own files; users can also share a directory, e.g. with a read-only guest.
 - Login rate limiting, CSRF protection, strict Content-Security-Policy, and all file access is sandboxed to the signed-in user's directory (symlinks pointing outside are not followed, so nobody can reach another user's files).
   Failed logins are limited to 5 per 15 minutes per client address and per (user name, client address) pair, so an attacker cannot lock a user out from another address.
@@ -148,6 +150,13 @@ trust_proxy = false
 cert_file = "/etc/homefs/cert.pem"
 key_file = "/etc/homefs/key.pem"
 
+# Optional: a second listener that serves share links only, for a tunnel to
+# the Internet. See "Sharing over the Internet without exposing the server".
+[public]
+listen = "127.0.0.1:8081"         # default "": no public listener
+url = "https://share.example.com" # base URL of share links (default "")
+trust_proxy = true                # default false
+
 # At least one user is required. Add users with `homefs user add <name>`,
 # or generate hashes with `homefs hash-password` and edit the file by hand.
 [[users]]
@@ -209,6 +218,102 @@ docker compose run --rm --no-deps --entrypoint sh homefs -c \
   'cd /data && mv -- notes.txt photos todo.md alice/'
 docker compose up -d
 ```
+
+## Sharing files
+
+Any user who can change files can create a share link for a single file: select the file and choose **Share** (in the selection bar or the row's action menu). The link can be opened by anyone who has it, without an account. Options:
+
+- **Expires**: after 1 day, 7 days (default), 30 days, or never.
+- **Password** (optional): visitors must enter it before they see the file name or can download. Failed attempts are limited to 5 per 15 minutes per client address and per link. (On the public listener with `public.trust_proxy = false`, every visitor seems to come from the tunnel's `127.0.0.1`, so the per-address limit is skipped there and only the per-link limit applies; see below.) Once unlocked, the browser keeps access to that link for one hour.
+- **Download limit** (optional): the link stops working after this many downloads.
+
+Links look like `https://share.example.com/share/0b6f6c3e-8d0e-4c4f-9a59-0f2b5f7f2a61`. The ID is a random UUID (version 4, 122 random bits), so links cannot be guessed. The **Shared links** button in the top bar lists the links of your home with their expiry and download count, and lets you copy or revoke them. Links that have reached their download limit stay in the list as **Used up** for 24 hours (see below), so you can still revoke them. Files with active links have a small link badge in the file list. All users of a home see its links; read-only users can list and copy them, but cannot create or revoke them.
+
+Details:
+
+- The share page shows the file name, size, date, expiry and remaining downloads, a download button, and a preview for images, videos, audio, PDFs and text files. With a download limit, the preview is only loaded when the visitor asks for it, because it counts as a download (videos and audio only once playback starts); the page then re-reads the remaining downloads from the server.
+- **What counts as a download**: every request for the file from its first byte (no `Range` header, or a range starting at byte 0). On links without a download limit, resuming (a range starting later) is never counted. On links with a limit, every counted download gives the browser a resume cookie (`homefs_resume`, valid for 24 hours, only for that link); requests for a later range are free only with that cookie, and count like a full download without it, so ranges cannot be used to get around the limit. Browsers and download managers that resume a download send the cookie; command-line tools such as `curl -C -` do not, and their resumption counts. A link that has reached its limit still accepts resumptions with the cookie for 24 hours, so the last download can be finished; revoke the link to stop that. An expired link accepts nothing. What remains possible: a visitor holding a resume cookie can fetch the rest of the file again as often as they like during those 24 hours (they already have the file anyway), and some browsers fetch videos in several requests that start at byte 0, so playing a video on a limited link can use up more than one download.
+- Download counts of links with a limit are saved before the download starts. Counts of links without a limit are only informational and are saved in batches (within 30 seconds, and when HomeFS stops), so a crash can lose the most recent ones.
+- Links follow their file when it (or a folder above it) is renamed or moved in HomeFS. Deleting the file deletes its links. Files changed outside HomeFS are not tracked: a link to a path that no longer exists stops working.
+- Unknown, revoked, expired and used-up links, and links whose file is gone, all get the same "link not available" answer.
+- Links are stored in `<data_dir>/.homefs-shares.json` (mode `0600`; `homefs check-config` prints the path). It contains the link IDs in plain text and bcrypt hashes of the passwords: anyone who can read it can download the shared files, so keep it private, and include it in backups if the links should survive a restore. Restarting HomeFS keeps the links, but unlocked password links have to be unlocked again.
+
+### Sharing over the Internet without exposing the server
+
+Share links work on the normal `listen` address, which is usually reachable only in your home network. To make them reachable from the Internet, do **not** expose HomeFS itself. Instead, start a second, public listener that serves nothing but share links, and connect it to the Internet with an outbound tunnel such as [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) or [Tailscale Funnel](https://tailscale.com/kb/1223/funnel):
+
+```toml
+listen = "192.168.1.10:8080"      # web UI: LAN (or localhost) only
+
+[public]
+listen = "127.0.0.1:8081"         # share links only; the tunnel forwards here
+url = "https://share.example.com" # base URL of the links (scheme and host only)
+trust_proxy = true                # take the client address from the tunnel
+```
+
+```text
+Internet ──► Cloudflare / Tailscale ◄── cloudflared / tailscaled (outbound connection from the server)
+                                              │
+                                              ▼
+                                  127.0.0.1:8081 (/share/<id> only)
+```
+
+The public listener answers only `/share/<id>`, `/share/<id>/info`, `/share/<id>/unlock`, `/share/<id>/download` and the five static files of the share page (`/share.js`, `/i18n.js`, `/util.js`, `/style.css`, `/favicon.svg`). Everything else, including the web UI, the login and the whole `/api/`, is a plain `404`, so even a misconfigured tunnel cannot reach your files. The listener always speaks plain HTTP; the tunnel provides HTTPS. Keep it on `127.0.0.1` (HomeFS logs a warning otherwise) so that only the tunnel can reach it and nobody can forge `X-Forwarded-For`. `trust_proxy` under `[public]` applies to the public listener only; like the main setting, it uses the rightmost `X-Forwarded-For` entry for rate limiting and logs, and marks the unlock cookie `Secure` when `X-Forwarded-Proto` is `https`. Set it to `true` with both tunnels below: without it, every visitor has the tunnel's address `127.0.0.1` in the logs, and failed password attempts can only be limited per link, not per visitor (HomeFS logs a warning at startup in that case). `url` is used only to build the links shown in the UI; without it, the UI shows links to the address you are using and marks them as reachable only on your local network. Share IDs are replaced with `[redacted]` in the request logs.
+
+Rules:
+
+- **Never point a tunnel, a reverse proxy for the Internet or a router port forwarding at the main `listen` address.** Keep `listen` on your LAN address or `127.0.0.1`.
+- The router needs no port forwarding: both tunnels connect outwards from the server.
+- `public.listen` must differ from `listen`.
+
+#### Cloudflare Tunnel
+
+You need a domain on Cloudflare. Install [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) on the HomeFS server, then:
+
+```sh
+cloudflared tunnel login
+cloudflared tunnel create homefs-share
+cloudflared tunnel route dns homefs-share share.example.com
+```
+
+`/etc/cloudflared/config.yml` (copy the credentials file that `tunnel create` printed to `/etc/cloudflared/`):
+
+```yaml
+tunnel: homefs-share
+credentials-file: /etc/cloudflared/<tunnel-id>.json
+
+ingress:
+  # Only share links and the files of the share page. The public listener
+  # already answers 404 to everything else; this is defence in depth.
+  - hostname: share.example.com
+    path: ^/(share/|share\.js$|i18n\.js$|util\.js$|style\.css$|favicon\.svg$)
+    service: http://127.0.0.1:8081
+  - service: http_status:404
+```
+
+```sh
+cloudflared tunnel ingress validate
+sudo cloudflared service install   # runs it as the systemd unit cloudflared.service
+sudo systemctl enable --now cloudflared
+```
+
+Set `public.url = "https://share.example.com"` and `public.trust_proxy = true`, and restart HomeFS. `cloudflared` adds the visitor's address to `X-Forwarded-For` (and `Cf-Connecting-IP`) and sets `X-Forwarded-Proto: https`. Optionally add a rate limiting rule in the Cloudflare dashboard (Security → WAF) for `/share/*/unlock`.
+
+#### Tailscale Funnel
+
+Funnel publishes a port of a machine in your tailnet on `https://<machine>.<tailnet>.ts.net`. Enable HTTPS certificates and Funnel for the tailnet (see the [Funnel documentation](https://tailscale.com/kb/1223/funnel)), then run on the HomeFS server:
+
+```sh
+sudo tailscale funnel --bg 8081    # https://<machine>.<tailnet>.ts.net/ -> http://127.0.0.1:8081
+tailscale funnel status
+# to stop it: sudo tailscale funnel --https=443 off
+```
+
+`--bg` keeps the configuration across restarts of `tailscaled`, so no extra service is needed. Funnel can only listen on ports 443, 8443 and 10000; to use another one, add `--https=8443` and put the port into the URL. Set `public.url = "https://<machine>.<tailnet>.ts.net"` (plus `:8443` or `:10000` if used) and `public.trust_proxy = true`: `tailscaled` sets `X-Forwarded-For` and `X-Forwarded-Proto`. Check the `remote` address in the HomeFS request log after the first visit to confirm that it is the visitor's address. Do not run `tailscale serve` or `tailscale funnel` for port 8080.
+
+#### Docker
+
+Inside a container, `127.0.0.1` is the container itself, so set `public.listen = "0.0.0.0:8081"` there (the loopback warning is expected) and publish the port to the host's loopback only, e.g. `- "127.0.0.1:8081:8081"` under `ports:` in `compose.yaml`, and point `cloudflared` or `tailscale funnel` on the host at `127.0.0.1:8081`. Alternatively, run `cloudflared` as a second service in the same compose project with `service: http://homefs:8081` and do not publish port 8081 at all. In both cases, keep the published main port on the LAN (e.g. `- "192.168.1.10:8080:8080"`).
 
 ## Reverse proxy and HTTPS
 
@@ -351,6 +456,7 @@ RequiresMountsFor=/srv/homefs
    ```
 
    Keep the passphrase slot: if the TPM refuses to unseal (firmware update, Secure Boot changes, a new mainboard), systemd falls back to asking for it.
+
 3. **By hand after boot.** The system boots without the volume, and HomeFS is started after logging in (e.g. over SSH). Mark both entries `noauto` and do not enable HomeFS at boot:
 
    ```text
@@ -448,13 +554,13 @@ The `homefs-data` volume from `compose.yaml` is stored in `/var/lib/docker/volum
 
 ```yaml
 # compose.yaml
-    volumes:
-      # ... the config bind mount stays as it is
-      - type: bind
-        source: /srv/homefs-data
-        target: /data
-        bind:
-          create_host_path: false
+volumes:
+  # ... the config bind mount stays as it is
+  - type: bind
+    source: /srv/homefs-data
+    target: /data
+    bind:
+      create_host_path: false
 ```
 
 Also remove the `homefs-data` entry under the top-level `volumes:` of `compose.yaml`, so that it is clear that no data is stored in a named volume any more.

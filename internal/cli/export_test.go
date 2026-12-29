@@ -12,6 +12,9 @@ type Hooks struct {
 	ReadPassword PasswordReader
 	// OnListen is called with the bound address once serve listens.
 	OnListen func(net.Addr)
+	// OnPublicListen is called with the bound address of the public
+	// listener, before OnListen.
+	OnPublicListen func(net.Addr)
 }
 
 // RunWithHooks is Run with test hooks.
@@ -21,6 +24,7 @@ func RunWithHooks(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		a.readPassword = h.ReadPassword
 	}
 	a.onListen = h.OnListen
+	a.onPublicListen = h.OnPublicListen
 	return a.run(ctx, args)
 }
 

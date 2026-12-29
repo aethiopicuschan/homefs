@@ -24,3 +24,15 @@ func FS() fs.FS {
 	}
 	return sub
 }
+
+// SharePage is the asset served as the HTML of public share pages
+// (/share/{id}).
+const SharePage = "share.html"
+
+// SharePageAssets returns the static files that the share page loads, as
+// paths relative to FS. A public-only listener must serve these (at
+// "/"+name) and nothing else from the frontend. The list is checked against
+// the references in share.html and the imports of its scripts by the tests.
+func SharePageAssets() []string {
+	return []string{"favicon.svg", "i18n.js", "share.js", "style.css", "util.js"}
+}

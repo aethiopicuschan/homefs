@@ -19,7 +19,7 @@ func TestNewDefaults(t *testing.T) {
 		opts []server.Option
 	}{
 		{name: "no options"},
-		{name: "nil options", opts: []server.Option{server.WithLogger(nil), server.WithClock(nil), server.WithStatic(nil)}},
+		{name: "nil options", opts: []server.Option{server.WithLogger(nil), server.WithClock(nil), server.WithStatic(nil), server.WithShares(nil)}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

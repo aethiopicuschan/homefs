@@ -23,6 +23,7 @@ import (
 
 	"github.com/aethiopicuschan/homefs/internal/config"
 	"github.com/aethiopicuschan/homefs/internal/server"
+	"github.com/aethiopicuschan/homefs/internal/share"
 	"github.com/aethiopicuschan/homefs/internal/storage"
 )
 
@@ -74,10 +75,13 @@ type testEnv struct {
 	st    *storage.Storage
 	homes map[string]*storage.Storage
 	cfg   *config.Config
-	h     http.Handler
+	h     *server.Server
 	srv   *httptest.Server
-	clock *clock
-	logs  *syncBuffer
+	// public serves the public handler of h.
+	public *httptest.Server
+	shares *share.Store
+	clock  *clock
+	logs   *syncBuffer
 }
 
 type syncBuffer struct {
@@ -134,13 +138,22 @@ func newEnv(t *testing.T, modify ...func(*config.Config)) *testEnv {
 	st := homes[writer.HomeDir()]
 	c := &clock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	logs := &syncBuffer{}
+	shares, err := share.Open(filepath.Join(dataDir, share.FileName), c.Now)
+	require.NoError(t, err)
 	h := server.New(cfg, homes,
 		server.WithLogger(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))),
 		server.WithClock(c.Now),
+		server.WithShares(shares),
+		server.WithShareHashCost(bcrypt.MinCost),
 	)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return &testEnv{t: t, dataDir: dataDir, dir: dir, st: st, homes: homes, cfg: cfg, h: h, srv: srv, clock: c, logs: logs}
+	public := httptest.NewServer(h.PublicHandler())
+	t.Cleanup(public.Close)
+	return &testEnv{
+		t: t, dataDir: dataDir, dir: dir, st: st, homes: homes, cfg: cfg, h: h, srv: srv,
+		public: public, shares: shares, clock: c, logs: logs,
+	}
 }
 
 // write creates a file below the writer's home.
@@ -177,8 +190,10 @@ func (e *testEnv) readData(rel string) (string, error) {
 
 // client is an HTTP client with its own cookie jar.
 type client struct {
-	e  *testEnv
-	hc *http.Client
+	e *testEnv
+	// base is the URL of the server the client talks to.
+	base string
+	hc   *http.Client
 	// headers are added to every request.
 	headers map[string]string
 }
@@ -186,7 +201,19 @@ type client struct {
 func (e *testEnv) client() *client {
 	jar, err := cookiejar.New(nil)
 	require.NoError(e.t, err)
-	return &client{e: e, hc: &http.Client{Jar: jar}, headers: map[string]string{server.CSRFHeader: "1"}}
+	// An own transport: httptest.Server.Close closes the idle connections
+	// of http.DefaultTransport, which breaks requests of parallel tests
+	// that are about to reuse one.
+	tr := &http.Transport{}
+	e.t.Cleanup(tr.CloseIdleConnections)
+	return &client{e: e, base: e.srv.URL, hc: &http.Client{Jar: jar, Transport: tr}, headers: map[string]string{server.CSRFHeader: "1"}}
+}
+
+// publicClient returns a client of the public handler.
+func (e *testEnv) publicClient() *client {
+	c := e.client()
+	c.base = e.public.URL
+	return c
 }
 
 // loggedIn returns a client logged in as user.
@@ -221,7 +248,7 @@ func (r *response) errorMessage() string {
 // do sends a request and reads the whole response body.
 func (c *client) do(method, target string, body io.Reader, headers map[string]string) *response {
 	c.e.t.Helper()
-	req, err := http.NewRequest(method, c.e.srv.URL+target, body)
+	req, err := http.NewRequest(method, c.base+target, body)
 	require.NoError(c.e.t, err)
 	for k, v := range c.headers {
 		req.Header.Set(k, v)
@@ -309,4 +336,75 @@ func mustURL(t *testing.T, raw string) *url.URL {
 
 func discardLogger() *slog.Logger {
 	return slog.New(slog.DiscardHandler)
+}
+
+// shareView is the JSON shape of a share returned by the API.
+type shareView struct {
+	ID           string     `json:"id"`
+	Path         string     `json:"path"`
+	Owner        string     `json:"owner"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	ExpiresAt    *time.Time `json:"expiresAt"`
+	HasPassword  bool       `json:"hasPassword"`
+	MaxDownloads int        `json:"maxDownloads"`
+	Downloads    int        `json:"downloads"`
+	Exhausted    bool       `json:"exhausted"`
+	URL          string     `json:"url"`
+}
+
+// createShare creates a share through the API and returns it.
+func (c *client) createShare(body map[string]any) shareView {
+	c.e.t.Helper()
+	resp := c.postJSON("/api/shares", body)
+	require.Equal(c.e.t, http.StatusCreated, resp.StatusCode, string(resp.body))
+	var v struct {
+		Share shareView `json:"share"`
+	}
+	require.NoError(c.e.t, resp.json(&v))
+	return v.Share
+}
+
+// listShares returns the shares visible to c, with an optional query.
+func (c *client) listShares(query string) []shareView {
+	c.e.t.Helper()
+	resp := c.get("/api/shares" + query)
+	require.Equal(c.e.t, http.StatusOK, resp.StatusCode, string(resp.body))
+	var v struct {
+		Shares []shareView `json:"shares"`
+	}
+	require.NoError(c.e.t, resp.json(&v))
+	return v.Shares
+}
+
+// shareInfo is the JSON shape of /share/{id}/info.
+type shareInfo struct {
+	Name               string     `json:"name"`
+	Size               int64      `json:"size"`
+	ModTime            *time.Time `json:"modTime"`
+	HasPassword        bool       `json:"hasPassword"`
+	Unlocked           bool       `json:"unlocked"`
+	ExpiresAt          *time.Time `json:"expiresAt"`
+	RemainingDownloads *int       `json:"remainingDownloads"`
+	Previewable        string     `json:"previewable"`
+}
+
+// unlock posts password to the unlock endpoint of share id.
+func (c *client) unlock(id, password string) *response {
+	c.e.t.Helper()
+	return c.postJSON("/share/"+id+"/unlock", map[string]string{"password": password})
+}
+
+// shareCookie returns the share grant cookie of resp, if any.
+func shareCookie(resp *response) *http.Cookie {
+	for _, c := range resp.Cookies() {
+		if c.Name == server.ShareCookie {
+			return c
+		}
+	}
+	return nil
+}
+
+// chtimes sets the modification time of a file below the writer's home.
+func chtimes(e *testEnv, rel string, mod time.Time) error {
+	return os.Chtimes(filepath.Join(e.dir, filepath.FromSlash(rel)), mod, mod)
 }

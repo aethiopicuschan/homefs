@@ -142,6 +142,11 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	// Share links follow the file (or the files below a moved directory).
+	// Move succeeded, so both paths are valid.
+	from, _ := storage.Clean(req.From)
+	to, _ := storage.Clean(req.To)
+	s.sharesChanged(r, s.shares.Moved(currentUser(r).HomeDir(), from, to))
 	e, err := st.Stat(req.To)
 	if err != nil {
 		s.fail(w, r, err)
@@ -178,6 +183,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, err)
 			return
 		}
+		s.sharesChanged(r, s.shares.Removed(currentUser(r).HomeDir(), name))
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
