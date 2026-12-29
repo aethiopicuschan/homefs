@@ -67,6 +67,7 @@ The image runs as UID/GID 10001 and listens on port 8080. Check the file with `d
   Failed logins are limited to 5 per 15 minutes per client address and per (user name, client address) pair, so an attacker cannot lock a user out from another address.
 - Uploads are written to hidden `.homefs-tmp-*` files and moved into place when complete. Leftovers from a crash that are older than 24 hours are removed at startup and then daily.
 - Single static binary with no runtime dependencies. The web UI is embedded.
+- Files are stored as ordinary files below `data_dir`, so normal tools can back them up and inspect them. HomeFS does not encrypt them itself; see [Encrypting stored files](#encrypting-stored-files) for encryption by the operating system.
 
 ## Quick start
 
@@ -269,6 +270,200 @@ journalctl -u homefs -f
 ```
 
 To add a user later, run `sudo homefs user add -config /etc/homefs/config.toml <name>` and then `sudo systemctl restart homefs`. The file keeps its `root:homefs` owner and `0640` mode.
+
+## Encrypting stored files
+
+HomeFS stores uploads as ordinary files: anybody who gets the disk, a copy of it or a backup of `data_dir` can read them. To protect them, let Linux encrypt the storage. HomeFS needs no changes for this, and Range downloads, previews, ZIP downloads and search keep working, with little overhead on CPUs with AES instructions. On CPUs without them (e.g. Raspberry Pi 4 and older, some low-end ARM boards), the default AES ciphers are much slower; compare with `cryptsetup benchmark` and consider Adiantum, see below. The recipes below use the [systemd](#systemd) setup with the data in `/var/lib/homefs`.
+
+|                                  | LUKS2 (whole disk or partition)                                          | fscrypt (only the data directory)                                                        |
+| -------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| Requires                         | A separate disk or partition, which is formatted (existing data is lost) | An existing ext4 file system; no reformatting                                            |
+| Encrypted                        | Everything: file contents, names, sizes, the directory tree, free space  | File contents and file names                                                             |
+| Visible to someone with the disk | Only that it is an encrypted LUKS volume and its size                    | File sizes, approximate name lengths, timestamps, owners and permissions, directory tree |
+| Unlocking                        | At boot (passphrase or TPM2) or by hand                                  | By hand after every boot                                                                 |
+
+Both protect the data only while it is locked: a stolen or discarded disk, or a server that is switched off. While the server runs with the data unlocked, root and anybody who breaks into the server can read all files as usual, and HomeFS users see their files as before. With TPM2 auto-unlock, a stolen server unlocks itself at boot, so only a disk that was taken out of it is protected.
+
+Only `data_dir` is encrypted. If the root file system is not encrypted (always with fscrypt, and with LUKS on a separate data disk), file names can end up in logs there: HomeFS logs the path when a ZIP download fails, and the web UI sends paths in the query string (`?path=...`), which reverse proxies such as nginx and Caddy write to their access logs. File contents that were read or uploaded can also end up in swap. If this matters, use encrypted swap (or none) and leave query strings out of the proxy access logs.
+
+[gocryptfs](https://nuetzlich.net/gocryptfs/) (FUSE, works on any file system, mounted with `-allow_other` so that the `homefs` user can use it) is another option that is not described here.
+
+### LUKS2 on a separate disk or partition
+
+`luksFormat` and `mkfs.ext4` erase the partition. Replace `/dev/sdX1` with your partition and check it twice (`lsblk -f`). If `/var/lib/homefs` already contains files, stop HomeFS and move them away first (`sudo systemctl stop homefs && sudo mv /var/lib/homefs /var/lib/homefs.old`), and copy them back with `sudo cp -a /var/lib/homefs.old/. /var/lib/homefs/` after mounting. Then delete the old copy; deleted files can stay readable on the old disk until they are overwritten.
+
+```sh
+sudo apt install cryptsetup
+sudo apt install systemd-cryptsetup                # only on distributions that ship it separately, e.g. Debian 13
+sudo cryptsetup luksFormat --type luks2 /dev/sdX1  # type YES and choose a passphrase
+# on CPUs without AES instructions, use Adiantum instead (Linux 5.0 or newer):
+# sudo cryptsetup luksFormat --type luks2 --cipher xchacha12,aes-adiantum-plain64 /dev/sdX1
+sudo cryptsetup open /dev/sdX1 homefs-data
+sudo mkfs.ext4 -L homefs-data /dev/mapper/homefs-data
+sudo cryptsetup luksUUID /dev/sdX1                 # prints the UUID used below
+```
+
+Add the volume to `/etc/crypttab` and the file system to `/etc/fstab`. The options depend on how the volume is unlocked, see below; this is the variant that asks for the passphrase at boot:
+
+```text
+# /etc/crypttab
+homefs-data UUID=<uuid> none luks
+```
+
+```text
+# /etc/fstab
+/dev/mapper/homefs-data /var/lib/homefs ext4 defaults 0 2
+```
+
+Mount it and give it to the `homefs` user (create the user first, see [systemd](#systemd)), then continue with the steps from the systemd section:
+
+```sh
+sudo install -d /var/lib/homefs
+sudo systemctl daemon-reload
+sudo mount /var/lib/homefs
+sudo chown homefs:homefs /var/lib/homefs && sudo chmod 0750 /var/lib/homefs
+```
+
+The `lost+found` directory at the top of the file system is expected; HomeFS ignores it.
+
+**HomeFS must never start on the empty directory underneath the mount point**, otherwise it creates the user homes there and new uploads end up unencrypted on the root file system. The example unit takes care of this: `StateDirectory=homefs` makes systemd treat `/var/lib/homefs` as if it was listed in `RequiresMountsFor=`, so `homefs.service` requires and waits for the mount from `/etc/fstab`, and stopping the mount stops HomeFS. This only works with the `/etc/fstab` entry. If you keep the data in another directory (e.g. `data_dir = "/srv/homefs"`, also listed in `ReadWritePaths=`), add the dependency yourself with `sudo systemctl edit homefs`:
+
+```ini
+[Unit]
+RequiresMountsFor=/srv/homefs
+```
+
+#### Unlocking a server without a screen
+
+1. **Passphrase at boot.** The `/etc/crypttab` line above makes systemd ask for the passphrase on the console during boot, and the boot waits until it is entered. This needs a keyboard and screen, a serial console or a remote console (IPMI, a KVM over IP).
+2. **TPM2 auto-unlock.** The key is sealed into the TPM of the server, so the volume unlocks without a passphrase as long as the disk stays in this machine and the measured boot state (PCR 7, the Secure Boot state, by default) does not change. Enroll the TPM (this asks for the passphrase) and change the `/etc/crypttab` line:
+
+   ```sh
+   sudo apt install tpm2-tools   # pulls in the TPM2 libraries that systemd loads; not installed by default on Debian and Ubuntu
+   sudo systemd-cryptenroll --tpm2-device=auto /dev/sdX1
+   ```
+
+   With `--tpm2-with-pin=yes`, the TPM also asks for a PIN at boot, so a stolen server does not unlock by itself.
+
+   ```text
+   # /etc/crypttab
+   homefs-data UUID=<uuid> none luks,tpm2-device=auto
+   ```
+
+   Keep the passphrase slot: if the TPM refuses to unseal (firmware update, Secure Boot changes, a new mainboard), systemd falls back to asking for it.
+3. **By hand after boot.** The system boots without the volume, and HomeFS is started after logging in (e.g. over SSH). Mark both entries `noauto` and do not enable HomeFS at boot:
+
+   ```text
+   # /etc/crypttab
+   homefs-data UUID=<uuid> none luks,noauto
+   ```
+
+   ```text
+   # /etc/fstab
+   /dev/mapper/homefs-data /var/lib/homefs ext4 noauto,nofail 0 2
+   ```
+
+   ```sh
+   sudo systemctl disable homefs
+   # after every boot:
+   sudo systemctl start homefs   # asks for the passphrase, unlocks, mounts and starts HomeFS
+   ```
+
+   To lock the data again, stop HomeFS, unmount and close the volume: `sudo systemctl stop homefs var-lib-homefs.mount 'systemd-cryptsetup@homefs\x2ddata.service'`.
+
+#### Keeping the data recoverable
+
+If the LUKS header at the start of the partition is damaged, or every passphrase is lost, the data cannot be recovered. Add a second key, e.g. a long recovery passphrase or a generated recovery key, and keep it somewhere other than the server:
+
+```sh
+sudo cryptsetup luksAddKey /dev/sdX1             # another passphrase
+sudo systemd-cryptenroll --recovery-key /dev/sdX1 # or a generated recovery key
+```
+
+Back up the header and store the file away from the server (`cryptsetup luksHeaderRestore` writes it back). Together with any passphrase that was valid when the backup was taken, it unlocks the disk, so protect it like the passphrase and make a new backup after changing keys:
+
+```sh
+sudo cryptsetup luksHeaderBackup /dev/sdX1 --header-backup-file homefs-luks-header.img
+```
+
+### fscrypt on an existing ext4 file system
+
+[fscrypt](https://github.com/google/fscrypt) encrypts single directories of an ext4 file system: the contents and names of all files below `/var/lib/homefs` are encrypted, the rest of the file system stays as it is. The directory has to be **empty** when it is encrypted, so do this after creating the `homefs` user and **before** `systemctl enable --now homefs` in the [systemd](#systemd) section. For existing data, stop HomeFS, move the directory away (`sudo mv /var/lib/homefs /var/lib/homefs.old`), and copy the files back into the encrypted directory with `sudo cp -a /var/lib/homefs.old/. /var/lib/homefs/` afterwards. Then delete the old copy; deleted files can stay readable on the disk until they are overwritten.
+
+Check that the file system supports it. `/var/lib/homefs` must be on ext4, and `/sys/fs/ext4/features/encryption` must exist. On kernels older than 5.5, the block size of the file system must also equal the page size (4096 on most systems):
+
+```sh
+findmnt -n -o SOURCE,FSTYPE,TARGET --target /var/lib   # e.g. /dev/sdX2 ext4 /
+ls /sys/fs/ext4/features/encryption
+sudo tune2fs -l /dev/sdX2 | grep -E 'features|Block size'
+getconf PAGE_SIZE
+```
+
+Enable encryption on the file system (this works while it is mounted, and cannot easily be undone), then set up fscrypt. If this file system also holds `/boot`, GRUB older than 2.04 cannot boot from it any more after this.
+
+```sh
+sudo tune2fs -O encrypt /dev/sdX2
+sudo apt install fscrypt
+sudo fscrypt setup             # creates /etc/fscrypt.conf and /.fscrypt; answer "N" (only root creates metadata)
+# only if /var/lib is on a separate file system, e.g. mounted at /var:
+# sudo fscrypt setup /var
+```
+
+On CPUs without AES instructions, change the `"contents"` and `"filenames"` entries in `/etc/fscrypt.conf` to `"Adiantum"` (Linux 5.0 or newer) before running `fscrypt encrypt`. The setting applies to directories encrypted afterwards.
+
+Create the empty data directory and encrypt it with a passphrase (asked twice):
+
+```sh
+sudo install -d -o homefs -g homefs -m 0750 /var/lib/homefs
+sudo fscrypt encrypt /var/lib/homefs --source=custom_passphrase --name=homefs
+sudo fscrypt status /var/lib/homefs
+```
+
+`fscrypt status` should show `policy_version:2`. With version 2 policies, the key is added to the file system, not to the session of the user who unlocks it, so after root unlocks the directory, the `homefs` service user can use it like any other directory. Now run `homefs init` and start HomeFS as described in the systemd section.
+
+After every boot, the directory is locked: the names below it are random characters, and HomeFS exits with `required key not available` without writing anything. Unlock it, then start HomeFS:
+
+```sh
+sudo fscrypt unlock /var/lib/homefs
+sudo systemctl start homefs
+```
+
+If the unit stays enabled, systemd retries the failed start every 5 seconds (`Restart=on-failure`), so HomeFS also comes up by itself shortly after the unlock. To start it only by hand, run `sudo systemctl disable homefs`. To lock the directory again without a reboot, stop HomeFS first, because files that are still open keep it unlocked:
+
+```sh
+sudo systemctl stop homefs
+sudo fscrypt lock /var/lib/homefs
+```
+
+The encryption keys are stored, protected by the passphrase, in `/.fscrypt` (or `.fscrypt` at the top of the file system holding `/var/lib/homefs`). If this directory is lost, the files cannot be decrypted even with the passphrase, so include it in your backups. To add a second passphrase for recovery, create a protector and add it to the policy (the IDs come from `sudo fscrypt status /`). If `/var/lib/homefs` is not on the root file system, use its mount point (`findmnt -n -o TARGET --target /var/lib/homefs`, e.g. `/var`) instead of `/` in all three places:
+
+```sh
+sudo fscrypt metadata create protector / --source=custom_passphrase --name=homefs-recovery
+sudo fscrypt metadata add-protector-to-policy --protector=/:<protector-id> --policy=/:<policy-id>
+```
+
+### Docker
+
+The `homefs-data` volume from `compose.yaml` is stored in `/var/lib/docker/volumes`, outside of `/var/lib/homefs`. Either encrypt all of `/var/lib/docker` (e.g. mount a LUKS volume there, and make sure `docker.service` starts only after the mount with `RequiresMountsFor=/var/lib/docker`), or replace the named volume with a bind mount of a directory on the encrypted storage, e.g. a LUKS volume mounted at `/srv/homefs-data` (or a directory encrypted with fscrypt):
+
+```yaml
+# compose.yaml
+    volumes:
+      # ... the config bind mount stays as it is
+      - type: bind
+        source: /srv/homefs-data
+        target: /data
+        bind:
+          create_host_path: false
+```
+
+Also remove the `homefs-data` entry under the top-level `volumes:` of `compose.yaml`, so that it is clear that no data is stored in a named volume any more.
+
+Leave the mount point owned by root (`sudo install -d -m 0755 /srv/homefs-data`) and give only the mounted file system to the user of the image: after mounting, `sudo chown 10001:10001 /srv/homefs-data`. If the container ever starts before the file system is mounted, HomeFS fails with `permission denied` instead of writing to the unencrypted directory underneath. Start the container only after the storage is mounted or unlocked; a container that was started earlier keeps seeing the directory underneath until it is restarted.
+
+### Backups
+
+Encryption of the disk does not carry over to copies: backups of `data_dir` contain the files in plain text, unless the backup tool encrypts them. Use a tool with encrypted repositories, e.g. [restic](https://restic.net/) (always encrypted) or [Borg](https://www.borgbackup.org/) with one of its `repokey` encryption modes, and keep the repository password somewhere other than the server.
 
 ## Development
 
