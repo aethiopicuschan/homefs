@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 3
     outputs:
       go: ${{ steps.filter.outputs.go }}
+      web: ${{ steps.filter.outputs.web }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,6 +39,8 @@ jobs:
               - '.goimportsruler.json'
               - '.purego.yaml'
               - '.github/workflows/ci.yaml'
+            web:
+              - 'web/**'
 
   # =========================================================
   # 2. Repository hygiene (always)
@@ -165,3 +168,29 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: coverage.txt
           disable_search: true
+
+  # =========================================================
+  # 3. Fast Go
+  # =========================================================
+  lint-web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    name: Lint Web
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: "package.json"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Biome
+        run: npx biome check ./web/static/
