@@ -13,6 +13,10 @@ const ACTIVE = new Set(["queued", "uploading", "conflict"]);
 const PREFLIGHT_MIN_SIZE = 256 * 1024;
 // Generous allowance for the multipart framing around the file contents.
 const MULTIPART_OVERHEAD = 16 * 1024;
+// Once the queue is idle, finished items (and then the panel) disappear after
+// this delay. Failed items stay so that they can be retried.
+const AUTO_HIDE_DELAY = 5000;
+const FINISHED = new Set(["done", "skipped", "cancelled"]);
 
 export class UploadQueue {
 	/**
@@ -36,6 +40,8 @@ export class UploadQueue {
 		this.wasBusy = false;
 		this.collapsed = false;
 		this.frame = 0;
+		this.hideTimer = 0;
+		this.hovered = false;
 
 		this.root = document.getElementById("uploads");
 		this.listEl = document.getElementById("uploads-list");
@@ -52,6 +58,19 @@ export class UploadQueue {
 		this.closeBtn.addEventListener("click", () => this.close());
 		this.cancelAllBtn.addEventListener("click", () => this.cancelAll());
 		this.clearBtn.addEventListener("click", () => this.clearFinished());
+		// Like toasts, the panel stays while the pointer or focus is on it.
+		this.root.addEventListener("pointerenter", () => {
+			this.hovered = true;
+			this.cancelAutoHide();
+		});
+		this.root.addEventListener("pointerleave", () => {
+			this.hovered = false;
+			this.scheduleAutoHide();
+		});
+		this.root.addEventListener("focusin", () => this.cancelAutoHide());
+		this.root.addEventListener("focusout", (ev) => {
+			if (!this.root.contains(ev.relatedTarget)) this.scheduleAutoHide();
+		});
 		window.addEventListener("beforeunload", (ev) => {
 			if (this.busy) {
 				ev.preventDefault();
@@ -104,11 +123,42 @@ export class UploadQueue {
 		const busy = this.busy;
 		if (busy) {
 			this.wasBusy = true;
+			this.cancelAutoHide();
 		} else if (this.wasBusy) {
 			this.wasBusy = false;
 			this.policy = null;
 			if (this.opts.onIdle) this.opts.onIdle();
+			this.scheduleAutoHide();
 		}
+		this.updateSummary();
+	}
+
+	/** Starts the countdown that clears finished items once the queue is idle. */
+	scheduleAutoHide() {
+		this.cancelAutoHide();
+		if (this.busy || this.root.hidden || this.hovered) return;
+		if (this.root.contains(document.activeElement)) return;
+		if (!this.items.some((item) => FINISHED.has(item.status))) return;
+		this.hideTimer = setTimeout(() => {
+			this.hideTimer = 0;
+			this.autoHide();
+		}, AUTO_HIDE_DELAY);
+	}
+
+	cancelAutoHide() {
+		clearTimeout(this.hideTimer);
+		this.hideTimer = 0;
+	}
+
+	/** Removes finished items; hides the panel unless failed items remain. */
+	autoHide() {
+		if (this.busy) return;
+		this.items = this.items.filter((item) => {
+			if (!FINISHED.has(item.status)) return true;
+			item.el.remove();
+			return false;
+		});
+		if (!this.items.length) this.root.hidden = true;
 		this.updateSummary();
 	}
 
@@ -287,6 +337,7 @@ export class UploadQueue {
 			this.cancel(item);
 			item.el.remove();
 		}
+		this.cancelAutoHide();
 		this.items = [];
 		this.policy = null;
 		this.wasBusy = false;
@@ -295,6 +346,7 @@ export class UploadQueue {
 	}
 
 	clearFinished() {
+		this.cancelAutoHide();
 		this.items = this.items.filter((item) => {
 			if (ACTIVE.has(item.status)) return true;
 			item.el.remove();
