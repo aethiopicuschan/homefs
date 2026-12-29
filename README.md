@@ -28,7 +28,23 @@ or you can download the latest release from the [releases page](https://github.c
 
 ## Docker
 
-Create `config/config.toml` next to `compose.yaml`. Set `data_dir = "/data"` and add at least one `[[users]]` entry. The host-side `config` directory is mounted read-only at `/config`, so its location is the same on Linux, macOS, and Windows.
+Images for `linux/amd64` and `linux/arm64` are published on Docker Hub as [`aethiopicuschan/homefs`](https://hub.docker.com/r/aethiopicuschan/homefs) for every release:
+
+| Tag | Points to |
+| --- | --- |
+| `latest` | The most recently published release (not prereleases) |
+| `0.1`, `0.1.2`, ... | A release line, or exactly one release |
+| `0.2.0-rc.1`, ... | A prerelease |
+
+```sh
+docker pull aethiopicuschan/homefs:latest
+docker run --rm aethiopicuschan/homefs:latest version
+printf '%s\n' 'your-password' | docker run --rm -i aethiopicuschan/homefs:latest hash-password
+```
+
+To run the published image with the `compose.yaml` of this repository instead of building it, replace `build: .` with `image: aethiopicuschan/homefs:latest` (or a fixed version such as `aethiopicuschan/homefs:0.1.2`). The license texts of HomeFS, the Go standard library and the Go modules compiled into it are in `/usr/share/licenses/homefs` inside the image.
+
+Whether you use the published image or build it yourself, create `config/config.toml` next to `compose.yaml`. Set `data_dir = "/data"` and add at least one `[[users]]` entry. The host-side `config` directory is mounted read-only at `/config`, so its location is the same on Linux, macOS, and Windows.
 
 ```sh
 docker compose up --build
@@ -40,7 +56,7 @@ To create the configuration file for Docker, generate a password hash with the i
 
 ```sh
 mkdir -p config
-docker compose build
+docker compose build   # not needed with `image: aethiopicuschan/homefs:...`
 printf '%s\n' 'your-password' | docker compose run --rm -T --no-deps homefs hash-password
 ```
 

@@ -74,3 +74,46 @@ jobs:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: dist/*
+
+  docker:
+    name: Publish Docker image
+    # Only release tags such as v1.2.3 or v1.2.3-rc.1 are published, and only
+    # after the GitHub release was created.
+    if: startsWith(github.ref_name, 'v') && contains(github.ref_name, '.')
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      # The final image stage runs commands for each platform, so arm64 needs
+      # emulation; the Go build itself cross-compiles natively.
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # v1.2.3 -> 1.2.3, 1.2 and latest; prereleases (v1.2.3-rc.1) only get
+      # their own tag. A tag that is not valid semver produces no image tag,
+      # so the push fails instead of overwriting latest.
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: docker.io/aethiopicuschan/homefs
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ github.ref_name }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

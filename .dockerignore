@@ -8,3 +8,7 @@ config.toml
 *.pem
 *.key
 **/*_test.go
+node_modules
+/homefs
+coverage.txt
+**/.DS_Store
