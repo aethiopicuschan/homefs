@@ -27,3 +27,5 @@ pre-commit:
       run: purego-lint ./...
     gitleaks:
       run: gitleaks dir -v --no-banner -l warn .
+    biome:
+      run: npx biome check ./web/static/
