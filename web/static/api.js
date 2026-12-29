@@ -1,0 +1,174 @@
+// HTTP client for the HomeFS JSON API.
+//
+// Every request carries the "X-HomeFS-Request: 1" header (required by the
+// server for CSRF protection on mutating requests) and same-origin
+// credentials. URLs are relative so the UI also works behind a reverse proxy
+// that mounts HomeFS below a path prefix.
+
+const CSRF_HEADER = { 'X-HomeFS-Request': '1' };
+
+export class APIError extends Error {
+  constructor(status, message, { aborted = false } = {}) {
+    super(message);
+    this.name = 'APIError';
+    this.status = status;
+    this.aborted = aborted;
+  }
+}
+
+let unauthorizedHandler = () => {};
+
+/** Registers the callback invoked whenever the session is missing or expired. */
+export function onUnauthorized(fn) {
+  unauthorizedHandler = fn;
+}
+
+/** Builds a query string; null/undefined values are omitted. */
+function query(params = {}) {
+  const parts = [];
+  for (const [key, value] of Object.entries(params)) {
+    if (value === null || value === undefined) continue;
+    parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`);
+  }
+  return parts.length ? `?${parts.join('&')}` : '';
+}
+
+async function errorFromResponse(res) {
+  let message = '';
+  try {
+    const data = await res.json();
+    if (data && typeof data.error === 'string') message = data.error;
+  } catch {
+    // Not JSON; fall back to the status text.
+  }
+  return new APIError(res.status, message || res.statusText || `HTTP ${res.status}`);
+}
+
+async function request(method, url, { params, body, authHandler = true } = {}) {
+  const headers = { ...CSRF_HEADER, Accept: 'application/json' };
+  const init = { method, headers, credentials: 'same-origin', cache: 'no-store' };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch(url + query(params), init);
+  } catch (err) {
+    throw new APIError(0, err?.message || 'network error');
+  }
+  if (!res.ok) {
+    const err = await errorFromResponse(res);
+    if (res.status === 401 && authHandler) unauthorizedHandler();
+    throw err;
+  }
+  if (res.status === 204) return null;
+  const type = res.headers.get('Content-Type') || '';
+  return type.includes('application/json') ? res.json() : null;
+}
+
+/** POST /api/login {username, password} -> 204 with session cookie. */
+export const login = (username, password) =>
+  request('POST', 'api/login', { body: { username, password }, authHandler: false });
+
+/** POST /api/logout -> 204. */
+export const logout = () => request('POST', 'api/logout', { body: {}, authHandler: false });
+
+/** GET /api/me -> {username, readOnly, maxUploadSize}. */
+export const me = () => request('GET', 'api/me', { authHandler: false });
+
+/** GET /api/list?path= -> {path, entries}. */
+export const list = (path) => request('GET', 'api/list', { params: { path } });
+
+/** GET /api/stat?path= -> {entry}; 404 when missing. */
+export const stat = (path) => request('GET', 'api/stat', { params: { path } });
+
+/** GET /api/search?path=&q= -> {entries, truncated}. */
+export const search = (path, q) => request('GET', 'api/search', { params: { path, q } });
+
+/** POST /api/mkdir {path} -> 201 {entry}. */
+export const mkdir = (path) => request('POST', 'api/mkdir', { body: { path } });
+
+/** POST /api/move {from, to} -> 200 {entry}. */
+export const move = (from, to) => request('POST', 'api/move', { body: { from, to } });
+
+/** POST /api/delete {paths} -> 204. */
+export const remove = (paths) => request('POST', 'api/delete', { body: { paths } });
+
+/** GET /api/usage -> {total, free, used}; 501 when unsupported. */
+export const usage = () => request('GET', 'api/usage');
+
+/** URL that downloads a file, or a directory as a zip archive. */
+export const downloadURL = (path) => `api/download${query({ path })}`;
+
+/** URL that displays a file inline (honored by the server for safe types). */
+export const inlineURL = (path) => `api/download${query({ path, inline: '1' })}`;
+
+/**
+ * Fetches the beginning of a text file for preview.
+ * Returns {text, truncated}; at most limit bytes are transferred.
+ */
+export async function fetchText(path, size, limit) {
+  const headers = { ...CSRF_HEADER };
+  const truncated = size > limit;
+  // Only send Range when needed: a range on an empty file yields 416.
+  if (truncated) headers.Range = `bytes=0-${limit - 1}`;
+  let res;
+  try {
+    res = await fetch(inlineURL(path), { headers, credentials: 'same-origin', cache: 'no-store' });
+  } catch (err) {
+    throw new APIError(0, err?.message || 'network error');
+  }
+  if (!res.ok) {
+    const err = await errorFromResponse(res);
+    if (res.status === 401) unauthorizedHandler();
+    throw err;
+  }
+  const buf = await res.arrayBuffer();
+  const bytes = new Uint8Array(buf, 0, Math.min(buf.byteLength, limit));
+  return { text: new TextDecoder('utf-8').decode(bytes), truncated: truncated || buf.byteLength > limit };
+}
+
+/**
+ * Uploads one file with POST /api/upload?path=<dir>[&overwrite=1].
+ *
+ * The multipart body contains a text part "path" (the path relative to dir,
+ * which may contain "/" for folder uploads) immediately followed by the
+ * "file" part. Returns {promise, abort}; the promise resolves to the parsed
+ * {entries} response and rejects with APIError (aborted=true on cancel).
+ */
+export function uploadFile({ dir, relPath, file, overwrite = false, onProgress }) {
+  const xhr = new XMLHttpRequest();
+  const promise = new Promise((resolve, reject) => {
+    xhr.open('POST', `api/upload${query({ path: dir, overwrite: overwrite ? '1' : null })}`);
+    xhr.withCredentials = false; // same-origin requests always include cookies
+    xhr.setRequestHeader('X-HomeFS-Request', '1');
+    xhr.setRequestHeader('Accept', 'application/json');
+    xhr.upload.addEventListener('progress', (ev) => {
+      if (ev.lengthComputable && onProgress) onProgress(ev.loaded, ev.total);
+    });
+    xhr.addEventListener('load', () => {
+      let data = null;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        // Ignore non-JSON bodies.
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data);
+        return;
+      }
+      if (xhr.status === 401) unauthorizedHandler();
+      const message = data && typeof data.error === 'string' ? data.error : xhr.statusText || `HTTP ${xhr.status}`;
+      reject(new APIError(xhr.status, message));
+    });
+    xhr.addEventListener('error', () => reject(new APIError(0, 'network error')));
+    xhr.addEventListener('abort', () => reject(new APIError(0, 'aborted', { aborted: true })));
+
+    const form = new FormData();
+    form.append('path', relPath);
+    form.append('file', file, file.name);
+    xhr.send(form);
+  });
+  return { promise, abort: () => xhr.abort() };
+}

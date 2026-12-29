@@ -11,7 +11,6 @@ permissions:
   pull-requests: read
 
 env:
-  # Every module is checked on its own; the repository never uses a go.work file.
   GOWORK: "off"
 
 jobs:
@@ -23,13 +22,11 @@ jobs:
     timeout-minutes: 3
     outputs:
       go: ${{ steps.filter.outputs.go }}
-      python: ${{ steps.filter.outputs.python }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      # Patterns start with "**/" so that the nested training module is matched too.
       - id: filter
         uses: dorny/paths-filter@v3
         with:
@@ -40,11 +37,6 @@ jobs:
               - '**/go.sum'
               - '.goimportsruler.json'
               - '.purego.yaml'
-              - '.github/workflows/ci.yaml'
-              - 'training/**'
-            python:
-              - 'training/**/*.py'
-              - 'training/requirements.txt'
               - '.github/workflows/ci.yaml'
 
   # =========================================================
@@ -76,23 +68,14 @@ jobs:
         run: gitleaks git --no-banner --redact -v .
 
   # =========================================================
-  # 3. Fast Go (per module)
+  # 3. Fast Go
   # =========================================================
   fast-go:
     needs: changes
     if: needs.changes.outputs.go == 'true'
-    name: Fast Go (${{ matrix.module }})
+    name: Fast Go
     runs-on: ubuntu-latest
     timeout-minutes: 6
-    strategy:
-      fail-fast: false
-      matrix:
-        module:
-          - "."
-          - training
-    defaults:
-      run:
-        working-directory: ${{ matrix.module }}
 
     steps:
       - uses: actions/checkout@v4
@@ -101,8 +84,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: ${{ matrix.module }}/go.mod
-          cache-dependency-path: ${{ matrix.module }}/go.sum
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
           cache: true
 
       - name: Install Go tools
@@ -110,15 +93,13 @@ jobs:
           command -v staticcheck >/dev/null || \
             go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
 
-      # ---- gofmt (walks the whole repository, so it runs once)
+      # ---- gofmt
       - name: gofmt
-        if: matrix.module == '.'
         run: |
           test -z "$(gofmt -l .)"
 
-      # ---- Go Imports Ruler (walks the whole repository, so it runs once)
+      # ---- Go Imports Ruler
       - name: Go Imports Ruler Check
-        if: matrix.module == '.'
         uses: aethiopicuschan/goimportsruler@v1.1.1
         with:
           args: "."
@@ -137,13 +118,10 @@ jobs:
         run: go build ./...
 
       # ---- purego
-      # purego-lint looks for .purego.yaml only up to the module root,
-      # so the nested module is pointed at the shared one.
       - name: purego
         uses: aethiopicuschan/purego-lint@v1
         with:
-          working-directory: ${{ matrix.module }}
-          config: ${{ matrix.module == '.' && '.purego.yaml' || '../.purego.yaml' }}
+          config: .purego.yaml
 
       # ---- Go fix
       - name: Go fix check
@@ -164,20 +142,9 @@ jobs:
   go-test:
     needs: [changes, fast-go]
     if: needs.changes.outputs.go == 'true'
-    name: Go test (${{ matrix.module }})
+    name: Go test
     runs-on: ubuntu-latest
     timeout-minutes: 8
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - module: "."
-            flag: root
-          - module: training
-            flag: training
-    defaults:
-      run:
-        working-directory: ${{ matrix.module }}
 
     steps:
       - uses: actions/checkout@v4
@@ -186,8 +153,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: ${{ matrix.module }}/go.mod
-          cache-dependency-path: ${{ matrix.module }}/go.sum
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
           cache: true
 
       - run: go test -coverprofile=coverage.txt ./...
@@ -196,6 +163,5 @@ jobs:
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: ${{ matrix.module }}/coverage.txt
-          flags: ${{ matrix.flag }}
+          files: coverage.txt
           disable_search: true

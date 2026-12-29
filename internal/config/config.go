@@ -1,0 +1,351 @@
+// Package config loads and validates the homefs configuration file.
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
+)
+
+const (
+	// DefaultListen is the listen address used when none is configured.
+	DefaultListen = ":8080"
+	// DefaultSessionTTL is the session lifetime used when none is configured.
+	DefaultSessionTTL = 7 * 24 * time.Hour
+	// EnvConfig is the environment variable that overrides the config path.
+	EnvConfig = "HOMEFS_CONFIG"
+	// SystemConfigPath is the system-wide config file location.
+	SystemConfigPath = "/etc/homefs/config.toml"
+)
+
+// ErrNotFound is returned by Find when no config file exists.
+var ErrNotFound = errors.New("config file not found")
+
+// Duration wraps time.Duration so it can be written as "24h" in TOML.
+type Duration struct {
+	time.Duration
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (d *Duration) UnmarshalText(text []byte) error {
+	v, err := time.ParseDuration(string(text))
+	if err != nil {
+		return fmt.Errorf("invalid duration %q: %w", text, err)
+	}
+	d.Duration = v
+	return nil
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (d Duration) MarshalText() ([]byte, error) {
+	return []byte(d.String()), nil
+}
+
+// TLSConfig holds optional TLS certificate settings.
+type TLSConfig struct {
+	CertFile string `toml:"cert_file"`
+	KeyFile  string `toml:"key_file"`
+}
+
+// Enabled reports whether TLS is configured.
+func (t TLSConfig) Enabled() bool {
+	return t.CertFile != "" && t.KeyFile != ""
+}
+
+// MaxUserNameLength is the maximum length of a user name in bytes.
+const MaxUserNameLength = 255
+
+// User is an account allowed to log in.
+type User struct {
+	Name         string `toml:"name"`
+	PasswordHash string `toml:"password_hash"`
+	ReadOnly     bool   `toml:"read_only"`
+	// Home is the directory below data_dir holding the user's files. If
+	// empty, the user name is used. Users may share a home.
+	Home string `toml:"home"`
+}
+
+// HomeDir returns the name of the user's home directory below data_dir:
+// Home if set, otherwise the user name.
+func (u User) HomeDir() string {
+	if u.Home != "" {
+		return u.Home
+	}
+	return u.Name
+}
+
+// Config is the homefs configuration.
+type Config struct {
+	Listen        string    `toml:"listen"`
+	DataDir       string    `toml:"data_dir"`
+	MaxUploadSize int64     `toml:"max_upload_size"`
+	SessionTTL    Duration  `toml:"session_ttl"`
+	TrustProxy    bool      `toml:"trust_proxy"`
+	TLS           TLSConfig `toml:"tls"`
+	Users         []User    `toml:"users"`
+}
+
+// User returns the user with the given name.
+func (c *Config) User(name string) (User, bool) {
+	for _, u := range c.Users {
+		if u.Name == name {
+			return u, true
+		}
+	}
+	return User{}, false
+}
+
+// Validate checks the configuration for errors.
+func (c *Config) Validate() error {
+	var errs []error
+	if c.Listen == "" {
+		errs = append(errs, errors.New("listen must not be empty"))
+	}
+	if c.DataDir == "" {
+		errs = append(errs, errors.New("data_dir is required"))
+	}
+	if c.MaxUploadSize < 0 {
+		errs = append(errs, errors.New("max_upload_size must not be negative"))
+	}
+	if c.SessionTTL.Duration <= 0 {
+		errs = append(errs, errors.New("session_ttl must be positive"))
+	}
+	if (c.TLS.CertFile == "") != (c.TLS.KeyFile == "") {
+		errs = append(errs, errors.New("tls.cert_file and tls.key_file must be set together"))
+	}
+	if len(c.Users) == 0 {
+		errs = append(errs, errors.New("at least one [[users]] entry is required"))
+	}
+	seen := make(map[string]bool, len(c.Users))
+	for i, u := range c.Users {
+		nameErr := ValidateUserName(u.Name)
+		if nameErr != nil {
+			errs = append(errs, fmt.Errorf("users[%d]: %w", i, nameErr))
+		} else if seen[u.Name] {
+			errs = append(errs, fmt.Errorf("users[%d]: duplicate user name %q", i, u.Name))
+		}
+		seen[u.Name] = true
+		// An invalid name is reported above; only check the home derived
+		// from it when the name itself is fine.
+		if nameErr == nil || u.Home != "" {
+			if err := validateUserHome(u); err != nil {
+				errs = append(errs, fmt.Errorf("users[%d]: %w", i, err))
+			}
+		}
+		if !strings.HasPrefix(u.PasswordHash, "$2") {
+			errs = append(errs, fmt.Errorf("users[%d]: password_hash must be a bcrypt hash (use `homefs hash-password`)", i))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// DefaultPaths returns the config file locations in search order.
+// If HOMEFS_CONFIG is set, only that path is returned.
+func DefaultPaths(getenv func(string) string) []string {
+	if p := getenv(EnvConfig); p != "" {
+		return []string{p}
+	}
+	var paths []string
+	if xdg := getenv("XDG_CONFIG_HOME"); xdg != "" && filepath.IsAbs(xdg) {
+		paths = append(paths, filepath.Join(xdg, "homefs", "config.toml"))
+	}
+	if home := getenv("HOME"); home != "" {
+		p := filepath.Join(home, ".config", "homefs", "config.toml")
+		if !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
+	return append(paths, SystemConfigPath)
+}
+
+// UserConfigPath returns the path where `homefs init` writes the config.
+func UserConfigPath(getenv func(string) string) (string, error) {
+	if p := getenv(EnvConfig); p != "" {
+		return p, nil
+	}
+	if xdg := getenv("XDG_CONFIG_HOME"); xdg != "" && filepath.IsAbs(xdg) {
+		return filepath.Join(xdg, "homefs", "config.toml"), nil
+	}
+	if home := getenv("HOME"); home != "" {
+		return filepath.Join(home, ".config", "homefs", "config.toml"), nil
+	}
+	return "", errors.New("cannot determine config path: set HOME, XDG_CONFIG_HOME or HOMEFS_CONFIG")
+}
+
+// Find returns the first existing config file from DefaultPaths.
+// If exists is nil, the file system is checked with os.Stat.
+func Find(getenv func(string) string, exists func(string) bool) (string, error) {
+	if exists == nil {
+		exists = fileExists
+	}
+	paths := DefaultPaths(getenv)
+	for _, p := range paths {
+		if exists(p) {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("%w (searched: %s)", ErrNotFound, strings.Join(paths, ", "))
+}
+
+func fileExists(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && !fi.IsDir()
+}
+
+// Load reads, parses and validates the config file at path.
+func Load(path string, getenv func(string) string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read config: %w", err)
+	}
+	cfg, err := Parse(data, getenv)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// Parse decodes, applies defaults to and validates a TOML config.
+func Parse(data []byte, getenv func(string) string) (*Config, error) {
+	var cfg Config
+	md, err := toml.NewDecoder(bytes.NewReader(data)).Decode(&cfg)
+	if err != nil {
+		return nil, fmt.Errorf("parse config: %w", err)
+	}
+	if undecoded := md.Undecoded(); len(undecoded) > 0 {
+		keys := make([]string, len(undecoded))
+		for i, k := range undecoded {
+			keys[i] = k.String()
+		}
+		return nil, fmt.Errorf("unknown config key(s): %s", strings.Join(keys, ", "))
+	}
+	if cfg.Listen == "" {
+		cfg.Listen = DefaultListen
+	}
+	if !md.IsDefined("session_ttl") {
+		cfg.SessionTTL.Duration = DefaultSessionTTL
+	}
+	if cfg.DataDir != "" {
+		if cfg.DataDir, err = ExpandPath(cfg.DataDir, getenv); err != nil {
+			return nil, fmt.Errorf("data_dir: %w", err)
+		}
+	}
+	if cfg.TLS.CertFile != "" {
+		if cfg.TLS.CertFile, err = ExpandPath(cfg.TLS.CertFile, getenv); err != nil {
+			return nil, fmt.Errorf("tls.cert_file: %w", err)
+		}
+	}
+	if cfg.TLS.KeyFile != "" {
+		if cfg.TLS.KeyFile, err = ExpandPath(cfg.TLS.KeyFile, getenv); err != nil {
+			return nil, fmt.Errorf("tls.key_file: %w", err)
+		}
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid config: %w", err)
+	}
+	return &cfg, nil
+}
+
+// ExpandPath expands a leading "~" or "~/" using HOME from getenv and
+// returns an absolute, cleaned path.
+func ExpandPath(p string, getenv func(string) string) (string, error) {
+	if p == "" {
+		return "", errors.New("empty path")
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home := getenv("HOME")
+		if home == "" {
+			return "", fmt.Errorf("cannot expand %q: HOME is not set", p)
+		}
+		p = filepath.Join(home, p[1:])
+	} else if strings.HasPrefix(p, "~") {
+		return "", fmt.Errorf("cannot expand %q: only ~ and ~/ are supported", p)
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", fmt.Errorf("resolve %q: %w", p, err)
+	}
+	return abs, nil
+}
+
+// Example returns a commented example config that is valid and loadable.
+func Example(dataDir string, user string, passwordHash string) string {
+	var b strings.Builder
+	b.WriteString(`# homefs configuration file.
+# Search order: $HOMEFS_CONFIG, $XDG_CONFIG_HOME/homefs/config.toml,
+# ~/.config/homefs/config.toml, /etc/homefs/config.toml.
+
+# Address to listen on.
+listen = ":8080"
+
+# Directory where files are stored. "~" is expanded to your home directory.
+`)
+	fmt.Fprintf(&b, "data_dir = %s\n", quote(dataDir))
+	b.WriteString(`
+# Maximum upload size in bytes per request. 0 means unlimited.
+max_upload_size = 0
+
+# How long a login session stays valid.
+session_ttl = "168h"
+
+# Set to true when running behind a reverse proxy that sets
+# X-Forwarded-For and X-Forwarded-Proto. The rightmost X-Forwarded-For entry
+# (the one appended by the proxy) is used as the client address.
+trust_proxy = false
+
+# Serve HTTPS directly. Set both or neither.
+# [tls]
+# cert_file = "/etc/homefs/cert.pem"
+# key_file = "/etc/homefs/key.pem"
+
+# Users allowed to log in. Generate hashes with ` + "`homefs hash-password`" + `.
+[[users]]
+`)
+	fmt.Fprintf(&b, "name = %s\n", quote(user))
+	fmt.Fprintf(&b, "password_hash = %s\n", quote(passwordHash))
+	b.WriteString(`read_only = false
+
+# Each user's files live in data_dir/<home>, where home defaults to the user
+# name. Users with the same home share their files; e.g. a read-only guest
+# that can browse (but not change) the files of the user above:
+# [[users]]
+# name = "guest"
+# password_hash = "$2a$10$..."
+# read_only = true
+`)
+	fmt.Fprintf(&b, "# home = %s\n", quote(user))
+	return b.String()
+}
+
+// quote returns s as a TOML basic string.
+func quote(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '"':
+			b.WriteString(`\"`)
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, `\u%04X`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}

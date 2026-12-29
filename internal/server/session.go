@@ -1,0 +1,213 @@
+package server
+
+import (
+	"context"
+	"math"
+	"net"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/aethiopicuschan/homefs/internal/auth"
+	"github.com/aethiopicuschan/homefs/internal/config"
+	"github.com/aethiopicuschan/homefs/internal/storage"
+)
+
+type sessionKey struct{}
+
+// sessionInfo is what authed stores in the request context.
+type sessionInfo struct {
+	user config.User
+	st   *storage.Storage
+}
+
+// currentUser returns the authenticated user stored in the request context.
+func currentUser(r *http.Request) config.User {
+	si, _ := r.Context().Value(sessionKey{}).(sessionInfo)
+	return si.user
+}
+
+// userStorage returns the storage of the authenticated user's home. It is
+// never nil inside handlers wrapped by authed.
+func userStorage(r *http.Request) *storage.Storage {
+	si, _ := r.Context().Value(sessionKey{}).(sessionInfo)
+	return si.st
+}
+
+type loginRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+type meResponse struct {
+	Username string `json:"username"`
+	ReadOnly bool   `json:"readOnly"`
+	// MaxUploadSize is the upload request size limit in bytes (0 = none),
+	// so that the UI can reject oversized files before sending them.
+	MaxUploadSize int64 `json:"maxUploadSize"`
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var req loginRequest
+	if !decodeJSONLimit(w, r, &req, maxLoginBody) {
+		return
+	}
+	ip := s.clientIP(r)
+	// Reserve the attempts before running bcrypt, so that concurrent
+	// requests cannot all pass the limiter before any failure is recorded.
+	if !s.ipLimiter.Reserve(ip) {
+		s.tooManyLogins(w, s.ipLimiter.RetryAfter(ip))
+		return
+	}
+	if len(req.Username) > config.MaxUserNameLength {
+		// No configured user can have this name. Reject it before it is
+		// used as a limiter key or logged.
+		auth.DummyCheckCost(req.Password, s.dummyCost)
+		s.ipLimiter.Release(ip, true)
+		s.logger.WarnContext(r.Context(), "login failed", "user_length", len(req.Username), "remote", ip)
+		writeError(w, http.StatusUnauthorized, "invalid username or password")
+		return
+	}
+	// Failures are counted per (user, client) pair rather than per user, so
+	// that nobody can lock a user out from another address.
+	pair := req.Username + "\x00" + ip
+	if !s.pairLimiter.Reserve(pair) {
+		s.ipLimiter.Release(ip, false)
+		s.tooManyLogins(w, s.pairLimiter.RetryAfter(pair))
+		return
+	}
+	user, ok := s.cfg.User(req.Username)
+	if ok {
+		ok = auth.CheckPassword(user.PasswordHash, req.Password)
+	} else {
+		// Spend at least as much time as for a real user to avoid user
+		// enumeration.
+		auth.DummyCheckCost(req.Password, s.dummyCost)
+	}
+	s.ipLimiter.Release(ip, !ok)
+	s.pairLimiter.Release(pair, !ok)
+	if !ok {
+		s.logger.WarnContext(r.Context(), "login failed", "user", req.Username, "remote", ip)
+		writeError(w, http.StatusUnauthorized, "invalid username or password")
+		return
+	}
+	s.pairLimiter.Reset(pair)
+	token, err := s.sessions.Create(user.Name)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.logger.InfoContext(r.Context(), "login", "user", user.Name, "remote", ip)
+	http.SetCookie(w, &http.Cookie{
+		Name:     SessionCookie,
+		Value:    token,
+		Path:     "/",
+		MaxAge:   int(s.sessions.TTL().Seconds()),
+		HttpOnly: true,
+		Secure:   s.isSecure(r),
+		SameSite: http.SameSiteStrictMode,
+	})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) tooManyLogins(w http.ResponseWriter, retry time.Duration) {
+	w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retry.Seconds())))))
+	writeError(w, http.StatusTooManyRequests, "too many failed login attempts, try again later")
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(SessionCookie); err == nil {
+		s.sessions.Delete(c.Value)
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     SessionCookie,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   s.isSecure(r),
+		SameSite: http.SameSiteStrictMode,
+	})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	writeJSON(w, http.StatusOK, meResponse{Username: u.Name, ReadOnly: u.ReadOnly, MaxUploadSize: s.cfg.MaxUploadSize})
+}
+
+// authed requires a valid session and stores the user and the storage of
+// the user's home in the request context. The storage is chosen only from
+// the session's user, never from request input.
+func (s *Server) authed(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(SessionCookie)
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, "not logged in")
+			return
+		}
+		name, ok := s.sessions.Lookup(c.Value)
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "session expired")
+			return
+		}
+		user, ok := s.cfg.User(name)
+		if !ok {
+			s.sessions.Delete(c.Value)
+			writeError(w, http.StatusUnauthorized, "session expired")
+			return
+		}
+		st := s.homes[user.HomeDir()]
+		if st == nil {
+			s.logger.ErrorContext(r.Context(), "no storage for the home of the user", "user", user.Name, "home", user.HomeDir())
+			writeError(w, http.StatusInternalServerError, "internal server error")
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, sessionInfo{user: user, st: st})))
+	}
+}
+
+// writable rejects read-only users.
+func (s *Server) writable(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if currentUser(r).ReadOnly {
+			writeError(w, http.StatusForbidden, "read-only user")
+			return
+		}
+		next(w, r)
+	}
+}
+
+// clientIP returns the client address. When trust_proxy is enabled, it is
+// the rightmost X-Forwarded-For entry, which was added by the reverse proxy
+// itself; entries further left are supplied by the client and can be forged.
+// Otherwise (or if that entry is not an IP address) it is the host of
+// RemoteAddr.
+func (s *Server) clientIP(r *http.Request) string {
+	if s.cfg.TrustProxy {
+		if values := r.Header.Values("X-Forwarded-For"); len(values) > 0 {
+			last := values[len(values)-1]
+			if i := strings.LastIndexByte(last, ','); i >= 0 {
+				last = last[i+1:]
+			}
+			if addr, err := netip.ParseAddr(strings.TrimSpace(last)); err == nil {
+				return addr.Unmap().WithZone("").String()
+			}
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// isSecure reports whether the client connection uses HTTPS.
+func (s *Server) isSecure(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	return s.cfg.TrustProxy && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+}
