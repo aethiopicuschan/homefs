@@ -93,7 +93,7 @@ func (a *app) serve(ctx context.Context, args []string) int {
 			logger.Error("saving share links failed", "error", err)
 		}
 	}()
-	handler := server.New(cfg, homes, server.WithLogger(logger), server.WithShares(shares))
+	handler := server.New(cfg, homes, server.WithLogger(logger), server.WithShares(shares), server.WithVersion(version()))
 	newServer := func(h http.Handler) *http.Server {
 		return &http.Server{
 			Handler:           h,

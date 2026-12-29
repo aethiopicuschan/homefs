@@ -43,6 +43,8 @@ type loginRequest struct {
 
 type meResponse struct {
 	Username string `json:"username"`
+	// Version is the HomeFS version: a release tag such as v1.2.3, or "dev".
+	Version  string `json:"version"`
 	ReadOnly bool   `json:"readOnly"`
 	// MaxUploadSize is the upload request size limit in bytes (0 = none),
 	// so that the UI can reject oversized files before sending them.
@@ -141,6 +143,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	writeJSON(w, http.StatusOK, meResponse{
 		Username:      u.Name,
+		Version:       s.version,
 		ReadOnly:      u.ReadOnly,
 		MaxUploadSize: s.cfg.MaxUploadSize,
 		PublicURL:     s.cfg.Public.BaseURL(),

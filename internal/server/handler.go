@@ -54,6 +54,7 @@ type Server struct {
 	dummyCost   int
 	logger      *slog.Logger
 	now         func() time.Time
+	version     string
 	static      fs.FS
 	assets      map[string]asset
 	mux         *http.ServeMux
@@ -105,6 +106,16 @@ func WithStatic(fsys fs.FS) Option {
 	}
 }
 
+// WithVersion sets the version reported to signed-in users by /api/me.
+// The default is "dev".
+func WithVersion(v string) Option {
+	return func(s *Server) {
+		if v != "" {
+			s.version = v
+		}
+	}
+}
+
 // WithShares sets the store of share links. Without it, shares are kept in
 // memory only and are lost on restart.
 func WithShares(st *share.Store) Option {
@@ -123,11 +134,12 @@ func WithShares(st *share.Store) Option {
 // ownership of the storages.
 func New(cfg *config.Config, homes map[string]*storage.Storage, opts ...Option) *Server {
 	s := &Server{
-		cfg:    cfg,
-		homes:  maps.Clone(homes),
-		logger: slog.Default(),
-		now:    time.Now,
-		static: web.FS(),
+		cfg:     cfg,
+		homes:   maps.Clone(homes),
+		logger:  slog.Default(),
+		now:     time.Now,
+		version: "dev",
+		static:  web.FS(),
 	}
 	for _, opt := range opts {
 		opt(s)

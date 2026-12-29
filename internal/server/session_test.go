@@ -859,3 +859,29 @@ func TestMissingHomeStorage(t *testing.T) {
 		})
 	}
 }
+
+func TestMeVersion(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		opts []server.Option
+		want string
+	}{
+		{name: "default", want: "dev"},
+		{name: "release tag", opts: []server.Option{server.WithVersion("v1.2.3")}, want: "v1.2.3"},
+		{name: "empty keeps default", opts: []server.Option{server.WithVersion("")}, want: "dev"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnvWithOptions(t, tt.opts)
+			resp := e.reader().get("/api/me")
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			var me struct {
+				Version string `json:"version"`
+			}
+			require.NoError(t, resp.json(&me))
+			assert.Equal(t, tt.want, me.Version)
+		})
+	}
+}

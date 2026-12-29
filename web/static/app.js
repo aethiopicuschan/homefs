@@ -82,6 +82,7 @@ function cacheElements() {
 		loginSubmit: "login-submit",
 		mainView: "main-view",
 		brandLink: "brand-link",
+		appVersion: "app-version",
 		breadcrumbs: "breadcrumbs",
 		searchForm: "search-form",
 		searchInput: "search-input",
@@ -316,6 +317,10 @@ function onLoggedIn(me) {
 		resetUserState();
 	state.owner = state.user.username;
 	document.body.classList.toggle("read-only", state.user.readOnly);
+	// A release tag such as v1.2.3, or "dev" for development builds.
+	const version = typeof me?.version === "string" ? me.version : "";
+	el.appVersion.textContent = version;
+	el.appVersion.hidden = version === "";
 	el.userName.textContent = state.user.username;
 	el.userName.title = state.user.readOnly ? t("readOnlyUser") : "";
 	el.userName.classList.toggle("is-read-only", state.user.readOnly);

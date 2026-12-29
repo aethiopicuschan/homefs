@@ -49,6 +49,14 @@ func TestResolveVersion(t *testing.T) {
 		{name: "devel build", version: "dev", buildInfo: info("(devel)", true), want: "dev"},
 		{name: "empty module version", version: "dev", buildInfo: info("", true), want: "dev"},
 		{name: "no build info", version: "dev", buildInfo: info("", false), want: "dev"},
+		{name: "release tag", version: "dev", buildInfo: info("v1.2.3", true), want: "v1.2.3"},
+		{name: "prerelease tag", version: "dev", buildInfo: info("v1.2.3-rc.1", true), want: "v1.2.3-rc.1"},
+		{name: "pseudo-version", version: "dev", buildInfo: info("v0.0.0-20261229042001-e1a9e8b930dd", true), want: "dev"},
+		{name: "dirty pseudo-version", version: "dev", buildInfo: info("v0.0.0-20261229042001-e1a9e8b930dd+dirty", true), want: "dev"},
+		{name: "pseudo-version after tag", version: "dev", buildInfo: info("v1.2.4-0.20261229042001-e1a9e8b930dd", true), want: "dev"},
+		{name: "pseudo-version after prerelease", version: "dev", buildInfo: info("v1.2.3-rc.1.0.20261229042001-e1a9e8b930dd", true), want: "dev"},
+		{name: "dirty tag", version: "dev", buildInfo: info("v1.2.3+dirty", true), want: "dev"},
+		{name: "not a version", version: "dev", buildInfo: info("main", true), want: "dev"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

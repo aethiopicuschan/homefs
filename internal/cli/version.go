@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"regexp"
 	"runtime/debug"
 )
 
@@ -14,14 +15,29 @@ func version() string {
 	return resolveVersion(Version, debug.ReadBuildInfo)
 }
 
-// resolveVersion returns v, falling back to the module version recorded by
-// "go install module@version" when v was not set at build time.
+var (
+	// releaseVersion matches a Git release tag such as v1.2.3 or v1.2.3-rc.1.
+	releaseVersion = regexp.MustCompile(`^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$`)
+	// pseudoVersion matches the timestamp and commit suffix of a Go
+	// pseudo-version (v0.0.0-20261229042001-e1a9e8b930dd and its variants).
+	pseudoVersion = regexp.MustCompile(`[-.]\d{14}-[0-9a-f]{12}$`)
+)
+
+// resolveVersion returns v when it was set at build time. Otherwise it
+// returns the module version recorded in the build info if that is a release
+// tag (as with "go install module@v1.2.3", or "go build" on a clean checkout
+// of a tag), and "dev" for anything else, such as pseudo-versions of
+// untagged commits and builds with uncommitted changes ("+dirty").
 func resolveVersion(v string, readBuildInfo func() (*debug.BuildInfo, bool)) string {
 	if v != "dev" {
 		return v
 	}
-	if bi, ok := readBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
-		return bi.Main.Version
+	bi, ok := readBuildInfo()
+	if !ok {
+		return v
+	}
+	if mv := bi.Main.Version; releaseVersion.MatchString(mv) && !pseudoVersion.MatchString(mv) {
+		return mv
 	}
 	return v
 }

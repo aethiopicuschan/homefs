@@ -8,8 +8,13 @@ RUN go mod download
 COPY . .
 
 ARG TARGETARCH
+# The release tag (e.g. v1.2.3) shown by "homefs version" and in the web UI.
+# The build context has no .git, so without it the version is "dev".
+ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags='-s -w' -o /out/homefs .
+    go build -trimpath \
+    -ldflags="-s -w -X github.com/aethiopicuschan/homefs/internal/cli.Version=${VERSION}" \
+    -o /out/homefs .
 
 FROM alpine:3.22
 

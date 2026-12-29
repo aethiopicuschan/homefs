@@ -42,7 +42,9 @@ jobs:
           name="homefs_${GITHUB_REF_NAME}_${GOOS}_${GOARCH}"
           mkdir -p dist
           binary="${name}"
-          CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "dist/${binary}" .
+          CGO_ENABLED=0 go build -trimpath \
+            -ldflags="-s -w -X github.com/aethiopicuschan/homefs/internal/cli.Version=${GITHUB_REF_NAME}" \
+            -o "dist/${binary}" .
 
           (cd dist && tar -czf "${name}.tar.gz" "$binary")
           rm "dist/${binary}"

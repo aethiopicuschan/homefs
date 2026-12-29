@@ -106,6 +106,13 @@ func (b *syncBuffer) String() string {
 // storage below a temporary data directory.
 func newEnv(t *testing.T, modify ...func(*config.Config)) *testEnv {
 	t.Helper()
+	return newEnvWithOptions(t, nil, modify...)
+}
+
+// newEnvWithOptions is newEnv with extra server options, applied after the
+// defaults.
+func newEnvWithOptions(t *testing.T, opts []server.Option, modify ...func(*config.Config)) *testEnv {
+	t.Helper()
 	dataDir := t.TempDir()
 	cfg := &config.Config{
 		Listen:     ":0",
@@ -140,12 +147,12 @@ func newEnv(t *testing.T, modify ...func(*config.Config)) *testEnv {
 	logs := &syncBuffer{}
 	shares, err := share.Open(filepath.Join(dataDir, share.FileName), c.Now)
 	require.NoError(t, err)
-	h := server.New(cfg, homes,
+	h := server.New(cfg, homes, append([]server.Option{
 		server.WithLogger(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))),
 		server.WithClock(c.Now),
 		server.WithShares(shares),
 		server.WithShareHashCost(bcrypt.MinCost),
-	)
+	}, opts...)...)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	public := httptest.NewServer(h.PublicHandler())
