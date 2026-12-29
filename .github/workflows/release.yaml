@@ -117,3 +117,14 @@ jobs:
           build-args: VERSION=${{ github.ref_name }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+      # The Docker Hub overview is not taken from the image: sync it from
+      # .github/DOCKERHUB.md (the README is over Docker Hub's 25,000-byte
+      # limit). The token needs the Read, Write, Delete scope.
+      - uses: peter-evans/dockerhub-description@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: aethiopicuschan/homefs
+          short-description: A small self-hosted file server for your home, with a web UI, in a single binary.
+          readme-filepath: .github/DOCKERHUB.md
