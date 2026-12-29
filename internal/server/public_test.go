@@ -64,6 +64,7 @@ func TestPublicHandlerExposesNothingElse(t *testing.T) {
 		{name: "login", method: http.MethodPost, target: "/api/login", body: `{"username":"alice","password":"alice-password"}`},
 		{name: "upload", method: http.MethodPost, target: "/api/upload"},
 		{name: "unknown api", method: http.MethodGet, target: "/api/nope"},
+		{name: "licenses api", method: http.MethodGet, target: "/api/licenses"},
 		{name: "share prefix", method: http.MethodGet, target: "/share/"},
 		{name: "share without slash", method: http.MethodGet, target: "/share"},
 		{name: "not a uuid", method: http.MethodGet, target: "/share/not-a-uuid"},

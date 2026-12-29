@@ -39,6 +39,8 @@ jobs:
               - '.goimportsruler.json'
               - '.purego.yaml'
               - '.github/workflows/ci.yaml'
+              # Embedded in the binary and checked by TestUpToDate.
+              - 'internal/licenses/generated/**'
             web:
               - 'web/**'
 

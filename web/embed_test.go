@@ -27,6 +27,7 @@ func TestFS(t *testing.T) {
 		{name: "favicon", file: "favicon.svg"},
 		{name: "api module", file: "api.js"},
 		{name: "i18n module", file: "i18n.js"},
+		{name: "licenses module", file: "licenses.js"},
 		{name: "ui module", file: "ui.js"},
 		{name: "uploads module", file: "uploads.js"},
 		{name: "util module", file: "util.js"},
@@ -222,6 +223,41 @@ func TestSharePageAssets(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			tt.check(t)
+		})
+	}
+}
+
+// genericElemRe matches h(tag, {attributes}) calls that create an element
+// with the generic ARIA role.
+var genericElemRe = regexp.MustCompile(`\bh\(\s*"(div|span|pre|p|code)"\s*,\s*\{([^{}]*)\}`)
+
+func TestScriptsDoNotNameGenericElements(t *testing.T) {
+	t.Parallel()
+
+	// ARIA 1.2 prohibits naming elements with the generic role: screen
+	// readers ignore the name, so such elements need an explicit role.
+	tests := []struct {
+		name string
+		file string
+	}{
+		{name: "app script", file: "app.js"},
+		{name: "licenses module", file: "licenses.js"},
+		{name: "share script", file: "share.js"},
+		{name: "ui module", file: "ui.js"},
+		{name: "uploads module", file: "uploads.js"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			src, err := fs.ReadFile(web.FS(), tt.file)
+			require.NoError(t, err)
+			for _, m := range genericElemRe.FindAllStringSubmatch(string(src), -1) {
+				attrs := m[2]
+				if strings.Contains(attrs, `"aria-label"`) || strings.Contains(attrs, `"aria-labelledby"`) {
+					assert.Regexp(t, `\brole:`, attrs, "named <%s> without a role in %s", m[1], tt.file)
+				}
+			}
 		})
 	}
 }

@@ -2,6 +2,7 @@
 
 import * as api from "./api.js";
 import { applyI18n, lang, t } from "./i18n.js";
+import { openLicensesDialog } from "./licenses.js";
 import {
 	confirmDialog,
 	conflictDialog,
@@ -80,9 +81,11 @@ function cacheElements() {
 		loginPass: "login-password",
 		loginError: "login-error",
 		loginSubmit: "login-submit",
+		loginLicensesBtn: "login-licenses-btn",
 		mainView: "main-view",
 		brandLink: "brand-link",
 		appVersion: "app-version",
+		licensesBtn: "licenses-btn",
 		breadcrumbs: "breadcrumbs",
 		searchForm: "search-form",
 		searchInput: "search-input",
@@ -2024,6 +2027,8 @@ function handleKeydown(ev) {
 function bindEvents() {
 	el.loginForm.addEventListener("submit", handleLogin);
 	el.logoutBtn.addEventListener("click", handleLogout);
+	el.licensesBtn.addEventListener("click", openLicensesDialog);
+	el.loginLicensesBtn.addEventListener("click", openLicensesDialog);
 	// Go through go() like the breadcrumbs: when the hash already is "#/",
 	// following the link fires no hashchange and would not clear a search.
 	el.brandLink.addEventListener("click", (ev) => {

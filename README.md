@@ -85,6 +85,7 @@ The image runs as UID/GID 10001 and listens on port 8080. Check the file with `d
   Failed logins are limited to 5 per 15 minutes per client address and per (user name, client address) pair, so an attacker cannot lock a user out from another address.
 - Uploads are written to hidden `.homefs-tmp-*` files and moved into place when complete. Leftovers from a crash that are older than 24 hours are removed at startup and then daily.
 - Single static binary with no runtime dependencies. The web UI is embedded.
+- The licenses of the software compiled into HomeFS (HomeFS itself, the Go standard library and the Go modules it uses) can be read in the web UI: the info button next to the version in the header, or the "Licenses" link below the login form, opens the list with the full license texts. The web UI itself uses no third-party code.
 - Files are stored as ordinary files below `data_dir`, so normal tools can back them up and inspect them. HomeFS does not encrypt them itself; see [Encrypting stored files](#encrypting-stored-files) for encryption by the operating system.
 
 ## Quick start
@@ -598,5 +599,13 @@ The server only supports Linux, but everything builds and the tests pass on macO
 ```sh
 docker run --rm -v "$PWD":/src -w /src golang:1.27 go test -race ./...
 ```
+
+The license list shown in the web UI is generated from the module graph into `internal/licenses/generated/licenses.json` and embedded in the binary. Regenerate it whenever the dependencies change (adding, removing or upgrading a module):
+
+```sh
+go generate ./internal/licenses
+```
+
+A test runs the generator and fails while the committed file is out of date. The generator needs the dependencies in the module cache (`go mod download`) and fails on a license it does not recognize, so that a person checks it.
 
 Release builds can set the version with `-ldflags "-X github.com/aethiopicuschan/homefs/internal/cli.Version=v1.2.3"`. Otherwise the module version from the build information is shown.

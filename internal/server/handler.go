@@ -167,6 +167,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.HandleFunc("POST /api/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/me", s.authed(s.handleMe))
+	mux.HandleFunc("GET /api/licenses", s.handleLicenses)
 	mux.HandleFunc("GET /api/list", s.authed(s.handleList))
 	mux.HandleFunc("GET /api/stat", s.authed(s.handleStat))
 	mux.HandleFunc("GET /api/search", s.authed(s.handleSearch))

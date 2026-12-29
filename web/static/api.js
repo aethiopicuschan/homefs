@@ -91,6 +91,13 @@ export const logout = () =>
  */
 export const me = () => request("GET", "api/me", { authHandler: false });
 
+/**
+ * GET /api/licenses -> {modules: [{name, version, license, url, files:
+ * [{name, text}]}]}; needs no session.
+ */
+export const licenses = () =>
+	request("GET", "api/licenses", { authHandler: false });
+
 /** GET /api/list?path= -> {path, entries}. */
 export const list = (path) => request("GET", "api/list", { params: { path } });
 
