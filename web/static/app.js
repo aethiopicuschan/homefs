@@ -683,20 +683,27 @@ function renderRow(entry) {
 	);
 
 	const actions = [
-		rowAction("download", t("downloadItem", entry.name), () =>
+		rowAction("download", t("download"), t("downloadItem", entry.name), () =>
 			triggerDownload(entry),
 		),
 	];
 	if (canWrite() && !entry.isDir)
 		actions.push(
-			rowAction("link", t("shareItem", entry.name), () => shareEntry(entry)),
+			rowAction("link", t("share"), t("shareItem", entry.name), () =>
+				shareEntry(entry),
+			),
 		);
 	if (canWrite()) {
 		actions.push(
-			rowAction("edit", t("renameItem", entry.name), () => renameEntry(entry)),
-			rowAction("move", t("moveItem", entry.name), () => moveEntries([entry])),
+			rowAction("edit", t("rename"), t("renameItem", entry.name), () =>
+				renameEntry(entry),
+			),
+			rowAction("move", t("move"), t("moveItem", entry.name), () =>
+				moveEntries([entry]),
+			),
 			rowAction(
 				"trash",
+				t("delete"),
 				t("deleteItem", entry.name),
 				() => deleteEntries([entry]),
 				"danger",
@@ -800,14 +807,17 @@ function updateShareBadges() {
 	}
 }
 
-function rowAction(iconName, label, handler, extraClass = "") {
+// name is the short function name shown as a tooltip on hover and keyboard
+// focus; label (which names the item) is the accessible name. There is no
+// title attribute, so browsers do not show a second, native tooltip.
+function rowAction(iconName, name, label, handler, extraClass = "") {
 	return h(
 		"button",
 		{
 			type: "button",
-			class: `icon-btn small ${extraClass}`.trim(),
+			class: `icon-btn small has-tooltip ${extraClass}`.trim(),
 			"aria-label": label,
-			title: label,
+			"data-tooltip": name,
 			onclick: (ev) => {
 				ev.stopPropagation();
 				handler();
