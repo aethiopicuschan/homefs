@@ -14,6 +14,32 @@ Only Linux is supported for now. If you want to run it on other OS such as Windo
 
 ## Installation
 
+### Installer
+
+```sh
+curl -fsSL https://github.com/aethiopicuschan/homefs/releases/latest/download/install.sh | bash
+```
+
+The installer asks what to do and changes nothing before you confirm. The questions are in Japanese for a Japanese locale (`LANG=ja_JP.UTF-8`), in English otherwise.
+
+- **Set HomeFS up as a systemd service** (recommended). This does the steps of [systemd](#systemd) for you:
+  1. Installs `/usr/local/bin/homefs`.
+  2. Creates the system user `homefs`.
+  3. Creates `/etc/homefs/config.toml` with a first admin user. It asks for the user's name, the port and the password; an existing file is kept.
+  4. Installs the units, then enables and starts them. You choose whether admins may [update from the web UI](#from-the-web-ui-admins); without that, only `homefs.service` is installed and the button is turned off.
+- **Install only the binary** to `/usr/local/bin/homefs`, then continue with the [Quick start](#quick-start).
+- With HomeFS already installed: **update** it to the release of the installer (restarting `homefs.service` if it runs), or **uninstall** it. Uninstalling removes the binary and the units, but keeps `/etc/homefs`, `/var/lib/homefs` and the user `homefs`.
+
+It needs Linux on amd64 or arm64, `curl`, `tar` and `sha256sum`, and root or `sudo`. It installs the release it is attached to: `releases/latest/download/install.sh` installs the latest release, and `releases/download/vX.Y.Z/install.sh` installs vX.Y.Z. You can also set the version for `bash`, not for `curl`: `curl -fsSL .../latest/download/install.sh | HOMEFS_VERSION=vX.Y.Z bash`. The service setup needs a release that includes the systemd units (the first release with the installer, or later). Only files of that release are downloaded from GitHub (the archive, `checksums.txt` and the systemd units), and each must match `checksums.txt`. The binary must also report the expected version. To read the script before running it:
+
+```sh
+curl -fsSLO https://github.com/aethiopicuschan/homefs/releases/latest/download/install.sh
+less install.sh
+bash install.sh
+```
+
+### Other ways
+
 ```sh
 # Install with go install
 go install github.com/aethiopicuschan/homefs@latest

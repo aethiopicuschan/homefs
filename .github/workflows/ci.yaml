@@ -23,6 +23,7 @@ jobs:
     outputs:
       go: ${{ steps.filter.outputs.go }}
       web: ${{ steps.filter.outputs.web }}
+      shell: ${{ steps.filter.outputs.shell }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,6 +44,9 @@ jobs:
               - 'internal/licenses/generated/**'
             web:
               - 'web/**'
+            shell:
+              - 'install.sh'
+              - '.github/workflows/ci.yaml'
 
   # =========================================================
   # 2. Repository hygiene (always)
@@ -196,3 +200,22 @@ jobs:
 
       - name: Run Biome
         run: npx biome check ./web/static/
+
+  lint-shell:
+    needs: changes
+    if: needs.changes.outputs.shell == 'true'
+    name: Lint shell
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      # shellcheck is preinstalled on the GitHub-hosted Ubuntu runners.
+      - name: shellcheck
+        run: shellcheck install.sh
+
+      - name: bash -n
+        run: bash -n install.sh
