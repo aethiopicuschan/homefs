@@ -4,7 +4,7 @@
         <meta charset="utf-8" />
         <meta
             name="viewport"
-            content="width=device-width, initial-scale=1, viewport-fit=cover"
+            content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
         />
         <meta name="color-scheme" content="light dark" />
         <meta name="referrer" content="no-referrer" />
@@ -165,21 +165,33 @@
                     </div>
                     <button
                         id="shares-btn"
-                        class="btn ghost"
+                        class="btn ghost has-tooltip tooltip-below"
                         type="button"
-                        data-i18n-title="sharedLinks"
+                        data-i18n-tooltip="sharedLinks"
+                        data-i18n-label="sharedLinks"
                     >
                         <span data-icon="link"></span
                         ><span class="label" data-i18n="sharedLinks"
                             >Shared links</span
                         >
                     </button>
-                    <span id="user-name" class="user-name"></span>
+                    <span class="user">
+                        <span id="user-name" class="user-name"></span
+                        ><span
+                            id="user-read-only"
+                            class="ro-badge"
+                            data-i18n="readOnlyShort"
+                            data-i18n-title="readOnlyUser"
+                            hidden
+                            >Read-only</span
+                        >
+                    </span>
                     <button
                         id="logout-btn"
-                        class="btn ghost"
+                        class="btn ghost has-tooltip tooltip-below"
                         type="button"
-                        data-i18n-title="logout"
+                        data-i18n-tooltip="logout"
+                        data-i18n-label="logout"
                     >
                         <span data-icon="logout"></span
                         ><span class="label" data-i18n="logout">Log out</span>
@@ -306,27 +318,32 @@
                         <span data-icon="trash"></span
                         ><span class="label" data-i18n="delete">Delete</span>
                     </button>
-                    <button
-                        id="sel-clear"
-                        class="icon-btn"
-                        type="button"
-                        data-i18n-label="clearSelection"
-                        data-i18n-title="clearSelection"
-                    >
-                        <span data-icon="close"></span>
-                    </button>
                 </div>
+                <button
+                    id="sel-clear"
+                    class="icon-btn"
+                    type="button"
+                    data-i18n-label="clearSelection"
+                    data-i18n-title="clearSelection"
+                >
+                    <span data-icon="close"></span>
+                </button>
             </div>
 
             <div id="search-banner" class="search-banner" hidden>
                 <span id="search-info" class="search-info"></span>
+                <!-- On narrow phones only the icon shows (see style.css);
+                     aria-label keeps the accessible name. -->
                 <button
                     id="search-clear"
                     class="btn small ghost"
                     type="button"
-                    data-i18n="clearSearch"
+                    data-i18n-label="clearSearch"
                 >
-                    Clear search
+                    <span data-icon="close"></span
+                    ><span class="label" data-i18n="clearSearch"
+                        >Clear search</span
+                    >
                 </button>
             </div>
 
@@ -358,6 +375,20 @@
                                     data-sort="name"
                                 >
                                     <span data-i18n="name">Name</span
+                                    ><span
+                                        class="sort-ind"
+                                        aria-hidden="true"
+                                    ></span>
+                                </button>
+                                <!-- On small screens, where the size and
+                                     date columns are hidden. -->
+                                <button
+                                    id="sort-menu-btn"
+                                    class="sort-btn sort-menu-btn"
+                                    type="button"
+                                    aria-haspopup="dialog"
+                                >
+                                    <span class="sort-menu-text"></span
                                     ><span
                                         class="sort-ind"
                                         aria-hidden="true"

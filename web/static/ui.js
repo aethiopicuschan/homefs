@@ -7,6 +7,71 @@ let idSeq = 0;
 const nextId = (prefix) => `${prefix}-${++idSeq}`;
 
 /**
+ * Gives an open modal dialog a toast container of its own. The dialog makes
+ * the page under it inert, so toasts in the page's container would be
+ * hidden and could not be dismissed. The container is a manual popover
+ * shown after the dialog, so that it is drawn above it and placed like the
+ * page's container (not inside the dialog, which may be transformed while
+ * it pops in). The page's toasts stay where they are, so that no live
+ * region moves.
+ */
+function addDialogToasts(dlg) {
+	const container = h("div", {
+		class: "toasts",
+		"aria-live": "polite",
+		popover: "manual",
+	});
+	dlg.append(container);
+	if (typeof container.showPopover === "function") container.showPopover();
+}
+
+/**
+ * Moves the toasts still showing in a dialog that closes to the page's
+ * container, without playing their entry animation again.
+ */
+function keepDialogToasts(dlg) {
+	const page = document.getElementById("toasts");
+	const container = dlg.querySelector(":scope > .toasts");
+	if (!page || !container) return;
+	for (const item of container.children) item.classList.add("moved");
+	page.append(...container.children);
+}
+
+/** The container for a new toast: that of the topmost open dialog. */
+function toastContainer() {
+	const top = [...document.querySelectorAll("dialog[open]")].at(-1);
+	return (
+		top?.querySelector(":scope > .toasts") || document.getElementById("toasts")
+	);
+}
+
+/**
+ * Keeps an open dialog above the on-screen keyboard. iOS Safari does not
+ * resize the layout viewport (nor 100dvh) for the keyboard, only the visual
+ * viewport: while it is smaller, the dialog is placed at its top and limited
+ * to its height (see .dialog.keyboard-open). Returns a function that stops.
+ */
+function followVisualViewport(dlg) {
+	const vv = window.visualViewport;
+	if (!vv) return () => {};
+	const fit = () => {
+		// Zooming shrinks the visual viewport too, but not its scaled size.
+		const open = vv.height * vv.scale < window.innerHeight - 80;
+		dlg.classList.toggle("keyboard-open", open);
+		if (open) {
+			dlg.style.setProperty("--vv-height", `${vv.height}px`);
+			dlg.style.setProperty("--vv-top", `${vv.offsetTop}px`);
+		}
+	};
+	vv.addEventListener("resize", fit);
+	vv.addEventListener("scroll", fit);
+	return () => {
+		vv.removeEventListener("resize", fit);
+		vv.removeEventListener("scroll", fit);
+	};
+}
+
+/**
  * Opens a modal <dialog>. Escape and clicks on the backdrop close it, focus is
  * trapped by the browser while open and restored to the previously focused
  * element afterwards. Returns the dialog element.
@@ -71,7 +136,10 @@ export function showDialog({
 		if (ev.target === dlg && pressedBackdrop) dlg.close();
 		pressedBackdrop = false;
 	});
+	let stopFollowing = () => {};
 	dlg.addEventListener("close", () => {
+		stopFollowing();
+		keepDialogToasts(dlg);
 		dlg.remove();
 		if (previousFocus instanceof HTMLElement && previousFocus.isConnected)
 			previousFocus.focus();
@@ -80,6 +148,8 @@ export function showDialog({
 
 	document.body.append(dlg);
 	dlg.showModal();
+	addDialogToasts(dlg);
+	stopFollowing = followVisualViewport(dlg);
 	const focusTarget =
 		typeof initialFocus === "function" ? initialFocus() : initialFocus;
 	if (focusTarget) focusTarget.focus();
@@ -242,13 +312,59 @@ export function conflictDialog(name) {
 	});
 }
 
+/**
+ * A sheet of actions (a bottom sheet on small screens). items are
+ * {icon, label, run, danger, selected}; the chosen item runs once the sheet
+ * has closed, so that a dialog it opens returns the focus to the element
+ * that opened the sheet. meta is an optional line under the title.
+ */
+export function actionSheet({ title, meta = "", items }) {
+	let chosen = null;
+	const list = h(
+		"ul",
+		{ class: "sheet-actions" },
+		items.map((item) =>
+			h(
+				"li",
+				{},
+				h(
+					"button",
+					{
+						type: "button",
+						class: `sheet-item${item.danger ? " danger" : ""}`,
+						"aria-pressed":
+							item.selected === undefined ? null : String(item.selected),
+						onclick: () => {
+							chosen = item;
+							dlg.close();
+						},
+					},
+					icon(item.icon),
+					h("span", {}, item.label),
+					item.selected ? icon("check", "sheet-check") : null,
+				),
+			),
+		),
+	);
+	const dlg = showDialog({
+		title,
+		className: "dialog-small dialog-sheet",
+		body: [meta ? h("p", { class: "sheet-meta" }, meta) : null, list],
+		onClose: () => chosen?.run(),
+		initialFocus: () =>
+			list.querySelector('[aria-pressed="true"]') ||
+			list.querySelector("button"),
+	});
+	return dlg;
+}
+
 /** Shows a transient notification. type: 'info' | 'success' | 'error'. */
 export function toast(
 	message,
 	type = "info",
 	timeout = type === "error" ? 8000 : 4000,
 ) {
-	const container = document.getElementById("toasts");
+	const container = toastContainer();
 	if (!container) return;
 	const iconName = { error: "alert", success: "check" }[type] || "info";
 	let timer = 0;

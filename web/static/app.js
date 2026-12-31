@@ -4,6 +4,7 @@ import * as api from "./api.js";
 import { applyI18n, lang, t } from "./i18n.js";
 import { openLicensesDialog } from "./licenses.js";
 import {
+	actionSheet,
 	confirmDialog,
 	conflictDialog,
 	promptDialog,
@@ -20,6 +21,7 @@ import { UploadQueue } from "./uploads.js";
 import {
 	baseName,
 	collator,
+	copyText,
 	debounce,
 	displayPath,
 	fileKind,
@@ -39,7 +41,18 @@ import {
 } from "./util.js";
 
 const SORT_STORAGE_KEY = "homefs.sort";
+const SORT_CHOICES = [
+	{ key: "name", dir: "asc", label: "sortNameAsc" },
+	{ key: "name", dir: "desc", label: "sortNameDesc" },
+	{ key: "size", dir: "desc", label: "sortSizeDesc" },
+	{ key: "size", dir: "asc", label: "sortSizeAsc" },
+	{ key: "date", dir: "desc", label: "sortDateDesc" },
+	{ key: "date", dir: "asc", label: "sortDateAsc" },
+];
+const SORT_COLUMN_LABELS = { name: "name", size: "size", date: "modified" };
 const TEXT_PREVIEW_LIMIT = 512 * 1024;
+// Keep in sync with the media query of .preview-actions in style.css.
+const PREVIEW_TOUCH_LAYOUT = "(max-width: 760px), (pointer: coarse)";
 const DAY = 24 * 3600;
 const SHARE_EXPIRY_CHOICES = [
 	{ seconds: DAY, label: "expiry1d" },
@@ -99,6 +112,7 @@ function cacheElements() {
 		usageBar: "usage-bar",
 		usageText: "usage-text",
 		userName: "user-name",
+		userReadOnly: "user-read-only",
 		logoutBtn: "logout-btn",
 		uploadFilesBtn: "upload-files-btn",
 		uploadFolderBtn: "upload-folder-btn",
@@ -122,6 +136,8 @@ function cacheElements() {
 		table: "file-table",
 		tbody: "file-tbody",
 		selectAll: "select-all",
+		sortMenuBtn: "sort-menu-btn",
+		uploadsPanel: "uploads",
 		listStatus: "list-status",
 		dropOverlay: "drop-overlay",
 		dropText: "drop-text",
@@ -134,6 +150,21 @@ function cacheElements() {
 // Helpers
 
 const canWrite = () => Boolean(state.user && !state.user.readOnly);
+const isTouch = () => matchMedia("(pointer: coarse)").matches;
+
+/**
+ * Keeps the CSS variable name set to the height of element (0 while it is
+ * hidden), for layouts that depend on it: the sticky selection bar sits
+ * below the top bar, whose height changes when it wraps.
+ */
+function trackHeight(element, name) {
+	if (!element || typeof ResizeObserver !== "function") return;
+	new ResizeObserver(([entry]) => {
+		const height =
+			entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
+		document.documentElement.style.setProperty(name, `${height}px`);
+	}).observe(element);
+}
 
 function loadSort() {
 	try {
@@ -329,8 +360,9 @@ function onLoggedIn(me) {
 	// The running version and, when there is one, the newer release.
 	refreshVersion(me);
 	el.userName.textContent = state.user.username;
-	el.userName.title = state.user.readOnly ? t("readOnlyUser") : "";
-	el.userName.classList.toggle("is-read-only", state.user.readOnly);
+	// The name may be truncated.
+	el.userName.title = state.user.username;
+	el.userReadOnly.hidden = !state.user.readOnly;
 	el.boot.hidden = true;
 	el.loginView.hidden = true;
 	el.mainView.hidden = false;
@@ -568,6 +600,18 @@ function renderBreadcrumbs() {
 	);
 	el.breadcrumbs.replaceChildren(ol);
 	el.breadcrumbs.scrollLeft = el.breadcrumbs.scrollWidth;
+	updateCrumbFades();
+}
+
+/**
+ * Fades the edges of the breadcrumbs where more of the path is scrolled out
+ * of view, as overlay scrollbars do not show that the strip scrolls.
+ */
+function updateCrumbFades() {
+	const bc = el.breadcrumbs;
+	const hidden = bc.scrollWidth - bc.clientWidth;
+	bc.classList.toggle("fade-start", hidden > 1 && bc.scrollLeft > 1);
+	bc.classList.toggle("fade-end", hidden > 1 && bc.scrollLeft < hidden - 1);
 }
 
 function renderSearchBanner() {
@@ -628,7 +672,12 @@ function renderStatus(count) {
 				icon("folder", "status-icon"),
 				h("p", { class: "status-title" }, t("emptyFolder")),
 				canWrite()
-					? h("p", { class: "status-hint" }, t("emptyFolderHint"))
+					? h(
+							"p",
+							{ class: "status-hint" },
+							// Touch screens have no drag and drop of files.
+							t(isTouch() ? "emptyFolderHintTouch" : "emptyFolderHint"),
+						)
 					: null,
 			);
 		}
@@ -646,6 +695,37 @@ function renderSortHeaders() {
 		const ind = th.querySelector(".sort-ind");
 		ind.textContent = active ? (state.sort.dir === "asc" ? "▲" : "▼") : "";
 	}
+	const current = SORT_CHOICES.find(
+		(c) => c.key === state.sort.key && c.dir === state.sort.dir,
+	);
+	el.sortMenuBtn.querySelector(".sort-menu-text").textContent = t(
+		SORT_COLUMN_LABELS[state.sort.key],
+	);
+	el.sortMenuBtn.querySelector(".sort-ind").textContent =
+		state.sort.dir === "asc" ? "▲" : "▼";
+	el.sortMenuBtn.setAttribute(
+		"aria-label",
+		t("sortCurrent", t(current?.label || "sortBy")),
+	);
+}
+
+/** Lets the user pick the sort order on small screens. */
+function openSortSheet() {
+	actionSheet({
+		title: t("sortBy"),
+		items: SORT_CHOICES.map((c) => ({
+			icon: "sort",
+			label: t(c.label),
+			selected: c.key === state.sort.key && c.dir === state.sort.dir,
+			run: () => setSort({ key: c.key, dir: c.dir }),
+		})),
+	});
+}
+
+function setSort(sort) {
+	state.sort = sort;
+	saveSort();
+	renderList();
 }
 
 function renderRow(entry) {
@@ -710,6 +790,26 @@ function renderRow(entry) {
 		);
 	}
 
+	// Where the buttons do not fit, "more" replaces them (see style.css).
+	const more =
+		actions.length > 1
+			? h(
+					"button",
+					{
+						type: "button",
+						class: "icon-btn row-more has-tooltip",
+						"aria-label": t("moreActionsFor", entry.name),
+						"aria-haspopup": "dialog",
+						"data-tooltip": t("moreActions"),
+						onclick: (ev) => {
+							ev.stopPropagation();
+							openRowSheet(entry);
+						},
+					},
+					icon("more"),
+				)
+			: null;
+
 	const tr = h(
 		"tr",
 		{
@@ -766,7 +866,12 @@ function renderRow(entry) {
 		h(
 			"td",
 			{ class: "col-actions" },
-			h("div", { class: "row-actions" }, actions),
+			h(
+				"div",
+				{ class: `row-actions${more ? " has-more" : ""}` },
+				actions,
+				more,
+			),
 		),
 	);
 	return tr;
@@ -804,6 +909,43 @@ function updateShareBadges() {
 		if (current && !badge) current.remove();
 		else if (!current && badge) line.append(badge);
 	}
+}
+
+/** Every action of a row, with the full name and details of the entry. */
+function openRowSheet(entry) {
+	const meta = [
+		entry.isDir ? null : formatSize(entry.size),
+		formatDateLong(entry.modTime),
+		state.search ? displayPath(parentPath(entry.path)) : null,
+	]
+		.filter(Boolean)
+		.join(" · ");
+	const items = [
+		{
+			icon: "download",
+			label: t("download"),
+			run: () => triggerDownload(entry),
+		},
+	];
+	if (canWrite()) {
+		if (!entry.isDir)
+			items.push({
+				icon: "link",
+				label: t("share"),
+				run: () => shareEntry(entry),
+			});
+		items.push(
+			{ icon: "edit", label: t("rename"), run: () => renameEntry(entry) },
+			{ icon: "move", label: t("move"), run: () => moveEntries([entry]) },
+			{
+				icon: "trash",
+				label: t("delete"),
+				danger: true,
+				run: () => deleteEntries([entry]),
+			},
+		);
+	}
+	actionSheet({ title: entry.name, meta, items });
 }
 
 // name is the short function name shown as a tooltip on hover and keyboard
@@ -1168,30 +1310,6 @@ function shareLink(share) {
 	}
 }
 
-/**
- * Copies text to the clipboard. Falls back to selecting input and the legacy
- * copy command, because the Clipboard API is missing on plain-HTTP origins
- * such as LAN addresses. Resolves to true on success; on failure input stays
- * selected so the user can copy it by hand.
- */
-async function copyText(text, input) {
-	try {
-		if (navigator.clipboard && window.isSecureContext) {
-			await navigator.clipboard.writeText(text);
-			return true;
-		}
-	} catch {
-		// Permission denied or unsupported; try the fallback.
-	}
-	input.focus();
-	input.select();
-	try {
-		return document.execCommand("copy");
-	} catch {
-		return false;
-	}
-}
-
 /** A read-only field holding a share link plus its copy button. */
 function shareLinkField(share, { id, compact = false } = {}) {
 	const { href } = shareLink(share);
@@ -1229,13 +1347,39 @@ function shareLinkField(share, { id, compact = false } = {}) {
 		icon("copy"),
 		compact ? null : label,
 	);
+	// The share sheet of the system, the usual way to send a link from a
+	// phone or tablet (navigator.share is only available on some devices).
+	// Not on desktops, where it would leave too little room for the link.
+	const shareButton =
+		!compact &&
+		typeof navigator.share === "function" &&
+		matchMedia("(pointer: coarse)").matches
+			? h(
+					"button",
+					{
+						type: "button",
+						class: "btn",
+						onclick: async () => {
+							try {
+								await navigator.share({ url: href });
+							} catch {
+								// Cancelled by the user, or not allowed.
+							}
+						},
+					},
+					icon("share"),
+					h("span", { class: "label" }, t("shareVia")),
+				)
+			: null;
 	return {
 		input,
 		button,
 		node: h(
 			"div",
-			{ class: "share-link" },
-			h("div", { class: "input-group" }, input, button),
+			{
+				class: `share-link${compact ? " compact" : ""}${shareButton ? " has-share" : ""}`,
+			},
+			h("div", { class: "input-group" }, input, button, shareButton),
 			status,
 		),
 	};
@@ -1569,14 +1713,15 @@ function openSharesDialog(entry = null) {
 					"span",
 					{ class: "share-lock", title: t("shareProtected") },
 					icon("lock"),
-					h("span", { class: "visually-hidden" }, t("shareProtected")),
+					h("span", { class: "share-lock-text" }, t("shareProtected")),
 				)
 			: null;
 		const expires = share.expiresAt
 			? h(
 					"span",
 					{ title: formatDateLong(share.expiresAt) },
-					t("shareExpiresIn", formatRelative(share.expiresAt)),
+					// The exact date too: the tooltip is not shown on touch.
+					`${t("shareExpiresIn", formatRelative(share.expiresAt))} (${formatDate(share.expiresAt)})`,
 				)
 			: h("span", {}, t("shareNoExpiry"));
 		const field = shareLinkField(share, { compact: true });
@@ -1658,6 +1803,37 @@ function openPreview(entry) {
 		class: "preview-counter",
 		"aria-live": "polite",
 	});
+	const infoId = uid("preview-info");
+	const info = h("dl", { id: infoId, class: "preview-info", hidden: true });
+	const infoBtn = h(
+		"button",
+		{
+			type: "button",
+			class: "icon-btn preview-info-btn",
+			"aria-label": t("details"),
+			"aria-controls": infoId,
+			"aria-expanded": "false",
+			title: t("details"),
+			onclick: () => {
+				info.hidden = !info.hidden;
+				infoBtn.setAttribute("aria-expanded", String(!info.hidden));
+			},
+		},
+		icon("info"),
+	);
+	const shareBtn = canWrite()
+		? h(
+				"button",
+				{
+					type: "button",
+					class: "icon-btn",
+					"aria-label": t("share"),
+					title: t("share"),
+					onclick: () => shareEntry(items[index]),
+				},
+				icon("link"),
+			)
+		: null;
 	const download = h(
 		"a",
 		{
@@ -1702,12 +1878,83 @@ function openPreview(entry) {
 		icon("chevronRight"),
 	);
 	const titleText = h("span", { class: "preview-title" });
+	// On touch screens the buttons go into a bar under the file, between
+	// previous and next (see style.css), leaving the header to the name.
+	const actionButtons = [infoBtn, shareBtn, external, download].filter(Boolean);
+	const footActions = h("div", { class: "preview-actions" });
+	const touchLayout = matchMedia(PREVIEW_TOUCH_LAYOUT);
+	const placeActions = () => {
+		if (touchLayout.matches) footActions.append(...actionButtons);
+		else counter.after(...actionButtons);
+	};
+
+	// Browser back (also the edge swipe on phones) closes the preview, as
+	// it looks like a page of its own, instead of changing the folder
+	// behind it.
+	let closedByHistory = false;
+	const onPopState = () => {
+		closedByHistory = true;
+		// Also the dialogs opened from the preview (such as sharing).
+		for (const d of [...document.querySelectorAll("dialog[open]")].reverse()) {
+			if (d === dlg) break;
+			d.close();
+		}
+		dlg.close();
+	};
+	history.pushState({ homefsPreview: true }, "");
+	window.addEventListener("popstate", onPopState);
 
 	const dlg = showDialog({
 		title: titleText,
 		className: "dialog-preview",
-		headerExtras: [counter, external, download],
-		body: [h("div", { class: "preview-wrap" }, prev, stage, next)],
+		headerExtras: [counter],
+		body: [
+			h("div", { class: "preview-wrap" }, prev, stage, footActions, next, info),
+		],
+		onClose: () => {
+			touchLayout.removeEventListener("change", placeActions);
+			window.removeEventListener("popstate", onPopState);
+			if (!closedByHistory && history.state?.homefsPreview) history.back();
+		},
+	});
+
+	placeActions();
+	touchLayout.addEventListener("change", placeActions);
+
+	// Swipe left or right to change the file. Touch events, as they are
+	// delivered even when the browser pans. Not while zoomed in (the swipe
+	// then pans), nor on media controls.
+	let swipe = null;
+	stage.addEventListener(
+		"touchstart",
+		(ev) => {
+			const touch = ev.touches.length === 1 ? ev.touches[0] : null;
+			swipe =
+				touch && !ev.target.closest("video, audio")
+					? { x: touch.clientX, y: touch.clientY }
+					: null;
+		},
+		{ passive: true },
+	);
+	stage.addEventListener(
+		"touchend",
+		(ev) => {
+			const start = swipe;
+			swipe = null;
+			const touch = ev.changedTouches[0];
+			if (!start || !touch || ev.touches.length) return;
+			if ((window.visualViewport?.scale ?? 1) > 1.01) return;
+			const dx = touch.clientX - start.x;
+			const dy = touch.clientY - start.y;
+			if (Math.abs(dx) < 60 || Math.abs(dx) < 1.5 * Math.abs(dy)) return;
+			const pre = stage.querySelector(".preview-text");
+			if (pre && pre.scrollWidth > pre.clientWidth) return;
+			show(index + (dx < 0 ? 1 : -1));
+		},
+		{ passive: true },
+	);
+	stage.addEventListener("touchcancel", () => {
+		swipe = null;
 	});
 
 	dlg.addEventListener("keydown", (ev) => {
@@ -1732,6 +1979,16 @@ function openPreview(entry) {
 		titleText.textContent = item.name;
 		titleText.title = item.name;
 		counter.textContent = items.length > 1 ? `${i + 1} / ${items.length}` : "";
+		info.replaceChildren(
+			h("dt", {}, t("name")),
+			h("dd", {}, item.name),
+			h("dt", {}, t("size")),
+			h("dd", {}, formatSize(item.size)),
+			h("dt", {}, t("modified")),
+			h("dd", {}, formatDateLong(item.modTime)),
+			h("dt", {}, t("folder")),
+			h("dd", {}, displayPath(parentPath(item.path))),
+		);
 		download.href = api.downloadURL(item.path);
 		external.href = url;
 		prev.disabled = i === 0;
@@ -2076,6 +2333,19 @@ function bindEvents() {
 		if (entry && !entry.isDir) shareEntry(entry);
 	});
 	el.sharesBtn.addEventListener("click", () => openSharesDialog());
+	el.breadcrumbs.addEventListener("scroll", updateCrumbFades, {
+		passive: true,
+	});
+	new ResizeObserver(updateCrumbFades).observe(el.breadcrumbs);
+	// The history entry of a closed preview, reached again with Forward:
+	// there is no preview to show, so skip it.
+	window.addEventListener("popstate", () => {
+		if (
+			history.state?.homefsPreview &&
+			!document.querySelector("dialog.dialog-preview[open]")
+		)
+			history.back();
+	});
 	el.selRename.addEventListener("click", () => {
 		const [entry] = selectedEntries();
 		if (entry) renameEntry(entry);
@@ -2089,18 +2359,17 @@ function bindEvents() {
 		selectAll(el.selectAll.checked),
 	);
 
-	for (const btn of el.table.querySelectorAll(".sort-btn")) {
+	for (const btn of el.table.querySelectorAll(".sort-btn[data-sort]")) {
 		btn.addEventListener("click", () => {
 			const key = btn.dataset.sort;
 			if (state.sort.key === key) {
-				state.sort = { key, dir: state.sort.dir === "asc" ? "desc" : "asc" };
+				setSort({ key, dir: state.sort.dir === "asc" ? "desc" : "asc" });
 			} else {
-				state.sort = { key, dir: key === "name" ? "asc" : "desc" };
+				setSort({ key, dir: key === "name" ? "asc" : "desc" });
 			}
-			saveSort();
-			renderList();
 		});
 	}
+	el.sortMenuBtn.addEventListener("click", openSortSheet);
 
 	el.searchForm.addEventListener("submit", (ev) => {
 		ev.preventDefault();
@@ -2141,6 +2410,9 @@ async function boot() {
 	applyI18n(document);
 	hydrateIcons(document);
 	bindEvents();
+	trackHeight(document.querySelector(".topbar"), "--topbar-h");
+	trackHeight(el.selectionBar, "--selection-bar-h");
+	trackHeight(el.uploadsPanel, "--uploads-h");
 	api.onUnauthorized(() => {
 		// After a self-update the restart ends every session on purpose; the
 		// page reloads by itself once the server is back.

@@ -24,7 +24,13 @@
 	--shadow: 0 8px 28px rgb(15 23 42 / 0.14);
 	--radius: 10px;
 	--radius-sm: 7px;
+	/* The real height is measured in app.js (it changes when the top bar
+	   wraps); this is the value until then. */
 	--topbar-h: 60px;
+	/* Horizontal page padding, kept out of the notch in landscape. */
+	--gutter: 1.25rem;
+	--pad-l: max(var(--gutter), env(safe-area-inset-left));
+	--pad-r: max(var(--gutter), env(safe-area-inset-right));
 	--font:
 		system-ui, -apple-system, "Segoe UI", "Hiragino Sans",
 		"Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic UI", Meiryo, Roboto,
@@ -103,7 +109,9 @@ body {
 }
 
 button,
-input {
+input,
+select,
+textarea {
 	font: inherit;
 	color: inherit;
 }
@@ -146,6 +154,9 @@ a {
 	stroke-linejoin: round;
 	vertical-align: middle;
 }
+.icon-more {
+	stroke-width: 3.2;
+}
 .icon-slot {
 	display: inline-flex;
 }
@@ -172,9 +183,12 @@ a {
 		border-color 0.12s,
 		color 0.12s;
 }
-.btn:hover {
-	background: var(--surface-hover);
+@media (hover: hover) {
+	.btn:hover {
+		background: var(--surface-hover);
+	}
 }
+
 .btn:disabled {
 	opacity: 0.55;
 	cursor: not-allowed;
@@ -196,31 +210,42 @@ a {
 	border-color: var(--accent);
 	color: var(--accent-contrast);
 }
-.btn.primary:hover:not(:disabled) {
-	background: var(--accent-hover);
-	border-color: var(--accent-hover);
+@media (hover: hover) {
+	.btn.primary:hover:not(:disabled) {
+		background: var(--accent-hover);
+		border-color: var(--accent-hover);
+	}
 }
+
 .btn.ghost {
 	background: transparent;
 	border-color: transparent;
 }
-.btn.ghost:hover:not(:disabled) {
-	background: var(--surface-2);
+@media (hover: hover) {
+	.btn.ghost:hover:not(:disabled) {
+		background: var(--surface-2);
+	}
 }
+
 .btn.danger {
 	color: var(--danger);
 }
-.btn.danger:hover:not(:disabled) {
-	background: var(--danger-soft);
-	border-color: var(--danger);
+@media (hover: hover) {
+	.btn.danger:hover:not(:disabled) {
+		background: var(--danger-soft);
+		border-color: var(--danger);
+	}
 }
+
 .btn.danger-solid {
 	background: var(--danger);
 	border-color: var(--danger);
 	color: #fff;
 }
-.btn.danger-solid:hover:not(:disabled) {
-	filter: brightness(0.93);
+@media (hover: hover) {
+	.btn.danger-solid:hover:not(:disabled) {
+		filter: brightness(0.93);
+	}
 }
 
 .icon-btn {
@@ -238,10 +263,13 @@ a {
 	text-decoration: none;
 	flex: none;
 }
-.icon-btn:hover:not(:disabled) {
-	background: var(--surface-2);
-	color: var(--text);
+@media (hover: hover) {
+	.icon-btn:hover:not(:disabled) {
+		background: var(--surface-2);
+		color: var(--text);
+	}
 }
+
 .icon-btn:disabled {
 	opacity: 0.4;
 	cursor: default;
@@ -254,9 +282,11 @@ a {
 	width: 18px;
 	height: 18px;
 }
-.icon-btn.danger:hover:not(:disabled) {
-	background: var(--danger-soft);
-	color: var(--danger);
+@media (hover: hover) {
+	.icon-btn.danger:hover:not(:disabled) {
+		background: var(--danger-soft);
+		color: var(--danger);
+	}
 }
 
 .input {
@@ -383,8 +413,10 @@ input[type="checkbox"] {
 	text-underline-offset: 0.2em;
 	cursor: pointer;
 }
-.link-btn:hover {
-	color: var(--text);
+@media (hover: hover) {
+	.link-btn:hover {
+		color: var(--text);
+	}
 }
 
 /* App layout */
@@ -403,9 +435,9 @@ input[type="checkbox"] {
 	display: flex;
 	align-items: center;
 	gap: 1rem;
-	min-height: var(--topbar-h);
-	padding: 0.6rem max(1.25rem, env(safe-area-inset-right)) 0.6rem
-		max(1.25rem, env(safe-area-inset-left));
+	min-height: 60px;
+	padding: max(0.6rem, env(safe-area-inset-top)) var(--pad-r) 0.6rem
+		var(--pad-l);
 	border-bottom: 1px solid var(--border);
 	background: color-mix(in srgb, var(--surface) 92%, transparent);
 	backdrop-filter: saturate(1.4) blur(10px);
@@ -452,11 +484,14 @@ input[type="checkbox"] {
 		border-color 0.12s,
 		color 0.12s;
 }
-.brand-pill:hover {
-	border-color: var(--border-strong);
-	background: var(--surface-2);
-	color: var(--text);
+@media (hover: hover) {
+	.brand-pill:hover {
+		border-color: var(--border-strong);
+		background: var(--surface-2);
+		color: var(--text);
+	}
 }
+
 .brand-licenses-icon {
 	display: none;
 }
@@ -493,11 +528,14 @@ input[type="checkbox"] {
 	font-weight: 600;
 	box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
-.brand-version.has-update:hover {
-	border-color: var(--accent-hover);
-	background: var(--accent-hover);
-	color: var(--accent-contrast);
+@media (hover: hover) {
+	.brand-version.has-update:hover {
+		border-color: var(--accent-hover);
+		background: var(--accent-hover);
+		color: var(--accent-contrast);
+	}
 }
+
 .brand-version.has-update .brand-version-icon {
 	display: inline-flex;
 }
@@ -542,7 +580,8 @@ input[type="checkbox"] {
 	display: flex;
 	align-items: center;
 	gap: 0.75rem;
-	flex: none;
+	flex: 0 1 auto;
+	min-width: 0;
 }
 .usage {
 	display: flex;
@@ -557,23 +596,34 @@ input[type="checkbox"] {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
+.user {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.35rem;
+	flex: 0 1 auto;
+	min-width: 0;
+}
 .user-name {
+	flex: 0 1 auto;
+	min-width: 0;
 	max-width: 14ch;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 	font-weight: 600;
 }
-.user-name.is-read-only::after {
-	content: "RO";
-	margin-left: 0.35rem;
+/* Marks read-only users. Its own element, so that a long user name is
+   truncated before it. */
+.ro-badge {
+	flex: none;
 	padding: 0.05rem 0.35rem;
 	border-radius: 4px;
 	background: var(--surface-2);
 	color: var(--muted);
 	font-size: 0.7rem;
 	font-weight: 700;
-	vertical-align: middle;
+	line-height: 1.4;
+	white-space: nowrap;
 }
 
 progress {
@@ -613,7 +663,7 @@ progress::-moz-progress-bar {
 	align-items: center;
 	justify-content: space-between;
 	gap: 0.75rem;
-	padding: 1rem 1.25rem 0.5rem;
+	padding: 1rem var(--pad-r) 0.5rem var(--pad-l);
 }
 
 .breadcrumbs {
@@ -625,6 +675,22 @@ progress::-moz-progress-bar {
 .breadcrumbs::-webkit-scrollbar {
 	display: none;
 }
+/* Set in app.js where more of the path is scrolled out of view. */
+.breadcrumbs.fade-start {
+	mask-image: linear-gradient(to right, transparent, #000 2.5rem);
+}
+.breadcrumbs.fade-end {
+	mask-image: linear-gradient(to left, transparent, #000 2.5rem);
+}
+.breadcrumbs.fade-start.fade-end {
+	mask-image: linear-gradient(
+		to right,
+		transparent,
+		#000 2.5rem,
+		#000 calc(100% - 2.5rem),
+		transparent
+	);
+}
 .breadcrumbs ol {
 	display: flex;
 	align-items: center;
@@ -633,10 +699,12 @@ progress::-moz-progress-bar {
 	list-style: none;
 	white-space: nowrap;
 }
+/* The crumbs keep their size: a long path scrolls (renderBreadcrumbs
+   shows its end) instead of squeezing the labels. */
 .breadcrumbs li {
 	display: flex;
 	align-items: center;
-	min-width: 0;
+	flex: none;
 }
 .breadcrumbs li + li::before {
 	content: "/";
@@ -647,6 +715,7 @@ progress::-moz-progress-bar {
 	display: inline-flex;
 	align-items: center;
 	gap: 0.35rem;
+	min-width: 0;
 	max-width: 28ch;
 	padding: 0.3rem 0.45rem;
 	border-radius: var(--radius-sm);
@@ -655,13 +724,18 @@ progress::-moz-progress-bar {
 	text-decoration: none;
 }
 .crumb-label {
+	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
+	white-space: nowrap;
 }
-a.crumb:hover {
-	background: var(--surface-2);
-	color: var(--text);
+@media (hover: hover) {
+	a.crumb:hover {
+		background: var(--surface-2);
+		color: var(--text);
+	}
 }
+
 .crumb.current {
 	color: var(--text);
 	font-weight: 650;
@@ -683,7 +757,7 @@ a.crumb:hover {
 	align-items: center;
 	justify-content: space-between;
 	gap: 0.5rem;
-	margin: 0 1.25rem 0.5rem;
+	margin: 0 var(--pad-r) 0.5rem var(--pad-l);
 	padding: 0.4rem 0.5rem 0.4rem 1rem;
 	border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
 	border-radius: var(--radius);
@@ -698,6 +772,7 @@ a.crumb:hover {
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 0.4rem;
+	margin-left: auto;
 }
 
 .search-banner {
@@ -706,11 +781,15 @@ a.crumb:hover {
 	align-items: center;
 	justify-content: space-between;
 	gap: 0.5rem;
-	margin: 0 1.25rem 0.5rem;
+	margin: 0 var(--pad-r) 0.5rem var(--pad-l);
 	color: var(--muted);
 }
 .search-info {
 	overflow-wrap: anywhere;
+}
+/* Shown on narrow phones only, in place of the text. */
+#search-clear .icon-slot {
+	display: none;
 }
 
 /* File list */
@@ -718,7 +797,8 @@ a.crumb:hover {
 .list {
 	position: relative;
 	flex: 1;
-	margin: 0 1.25rem 1.25rem;
+	margin: 0 var(--pad-r) max(var(--gutter), env(safe-area-inset-bottom))
+		var(--pad-l);
 	border: 1px solid var(--border);
 	border-radius: var(--radius);
 	background: var(--surface);
@@ -784,9 +864,12 @@ a.crumb:hover {
 .files tbody tr:last-child {
 	border-bottom: 0;
 }
-.files tbody tr:hover {
-	background: var(--surface-hover);
+@media (hover: hover) {
+	.files tbody tr:hover {
+		background: var(--surface-hover);
+	}
 }
+
 .files tbody tr.selected {
 	background: var(--selected);
 }
@@ -811,8 +894,9 @@ a.crumb:hover {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
+/* Five 32px buttons with their gaps and the cell padding. */
 .col-actions {
-	width: 150px;
+	width: 184px;
 }
 .files thead .col-size,
 .files thead .col-date {
@@ -834,10 +918,13 @@ a.crumb:hover {
 	text-transform: inherit;
 	cursor: pointer;
 }
-.sort-btn:hover {
-	color: var(--text);
-	background: var(--surface-2);
+@media (hover: hover) {
+	.sort-btn:hover {
+		color: var(--text);
+		background: var(--surface-2);
+	}
 }
+
 .sort-ind {
 	font-size: 0.65rem;
 }
@@ -897,11 +984,14 @@ a.crumb:hover {
 	white-space: nowrap;
 	cursor: pointer;
 }
-.name-btn:hover {
-	color: var(--accent);
-	text-decoration: underline;
-	text-underline-offset: 2px;
+@media (hover: hover) {
+	.name-btn:hover {
+		color: var(--accent);
+		text-decoration: underline;
+		text-underline-offset: 2px;
+	}
 }
+
 .row-meta {
 	display: none;
 	gap: 0.5rem;
@@ -918,14 +1008,18 @@ a.crumb:hover {
 	display: none;
 }
 .row-location {
+	flex: 0 1 auto;
+	min-width: 0;
 	color: var(--muted);
 	overflow: hidden;
 	text-overflow: ellipsis;
 	text-decoration: none;
 }
-.row-location:hover {
-	color: var(--accent);
-	text-decoration: underline;
+@media (hover: hover) {
+	.row-location:hover {
+		color: var(--accent);
+		text-decoration: underline;
+	}
 }
 
 .row-actions {
@@ -944,6 +1038,11 @@ tr.selected .row-actions {
 	.row-actions {
 		opacity: 1;
 	}
+}
+/* "More actions": opens a sheet with every action of the row. It replaces
+   the buttons where they do not fit (see the media queries below). */
+.row-more {
+	display: none;
 }
 
 /* A tooltip with the text of data-tooltip, above the element. It appears
@@ -1016,6 +1115,21 @@ tr.selected .row-actions {
 }
 .has-tooltip.tooltip-below:focus-visible::after {
 	transform: translate(-50%, 0);
+}
+/* The last button of the top bar: aligned to its right edge, so that the
+   tooltip does not overflow the screen. */
+.topbar-right .has-tooltip.tooltip-below:last-child::after {
+	left: auto;
+	right: 0;
+	transform: translate(0, -2px);
+}
+@media (hover: hover) {
+	.topbar-right .has-tooltip.tooltip-below:last-child:hover::after {
+		transform: translate(0, 0);
+	}
+}
+.topbar-right .has-tooltip.tooltip-below:last-child:focus-visible::after {
+	transform: translate(0, 0);
 }
 @media (prefers-reduced-motion: reduce) {
 	.has-tooltip::after {
@@ -1105,7 +1219,7 @@ tr.selected .row-actions {
 .uploads {
 	position: fixed;
 	right: max(1rem, env(safe-area-inset-right));
-	bottom: max(1rem, env(safe-area-inset-bottom));
+	bottom: calc(1rem + env(safe-area-inset-bottom));
 	z-index: 40;
 	display: flex;
 	flex-direction: column;
@@ -1171,6 +1285,7 @@ tr.selected .row-actions {
 	flex: 1;
 	min-width: 0;
 	display: grid;
+	grid-template-columns: minmax(0, 1fr);
 	gap: 0.25rem;
 }
 .upload-line {
@@ -1180,6 +1295,7 @@ tr.selected .row-actions {
 	font-size: 0.88rem;
 }
 .upload-name {
+	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -1236,6 +1352,8 @@ tr.selected .row-actions {
 	width: min(460px, calc(100vw - 2rem));
 	max-height: calc(100dvh - 2rem);
 	padding: 0;
+	/* Only the body scrolls: the header and the buttons stay in place. */
+	overflow: hidden;
 	border: 1px solid var(--border);
 	border-radius: 14px;
 	background: var(--surface);
@@ -1278,9 +1396,20 @@ tr.selected .row-actions {
 	align-items: center;
 	gap: 0.15rem;
 }
+/* position: relative contains the absolutely positioned visually hidden
+   texts, which would otherwise make the whole dialog scrollable. */
 .dialog-body {
+	position: relative;
 	padding: 0.5rem 1.25rem;
 	overflow: auto;
+	overscroll-behavior: contain;
+}
+/* While the on-screen keyboard is open on iOS (see ui.js): keep the dialog
+   at the top of what is visible, so that its buttons stay above the
+   keyboard. */
+.dialog.keyboard-open {
+	margin-top: calc(var(--vv-top, 0px) + 0.5rem);
+	max-height: calc(var(--vv-height, 100dvh) - 1rem);
 }
 .dialog-body .field {
 	margin-bottom: 0.25rem;
@@ -1353,9 +1482,12 @@ tr.selected .row-actions {
 .picker-item .icon:first-child {
 	color: var(--kind-folder);
 }
-.picker-item:hover:not(:disabled) {
-	background: var(--surface-hover);
+@media (hover: hover) {
+	.picker-item:hover:not(:disabled) {
+		background: var(--surface-hover);
+	}
 }
+
 .picker-item:disabled {
 	opacity: 0.45;
 	cursor: not-allowed;
@@ -1501,27 +1633,76 @@ tr.selected .row-actions {
 	transform: translateY(-50%);
 	cursor: pointer;
 }
-.preview-nav:hover:not(:disabled) {
-	background: var(--surface);
+@media (hover: hover) {
+	.preview-nav:hover:not(:disabled) {
+		background: var(--surface);
+	}
 }
+
 .preview-nav:disabled {
 	opacity: 0;
 	pointer-events: none;
 }
 .preview-nav.prev {
-	left: 0.75rem;
+	left: max(0.75rem, env(safe-area-inset-left));
 }
 .preview-nav.next {
-	right: 0.75rem;
+	right: max(0.75rem, env(safe-area-inset-right));
+}
+/* The buttons of the header, in the bar under the file on touch screens
+   (see openPreview in app.js). */
+.preview-actions {
+	display: none;
+}
+/* File details, toggled by the info button in the header. */
+.preview-info {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 2;
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	gap: 0.25rem 1rem;
+	margin: 0;
+	padding: 0.75rem max(1.25rem, env(safe-area-inset-right))
+		calc(0.75rem + env(safe-area-inset-bottom))
+		max(1.25rem, env(safe-area-inset-left));
+	border-top: 1px solid var(--border);
+	background: color-mix(in srgb, var(--surface) 94%, transparent);
+	backdrop-filter: blur(8px);
+	font-size: 0.88rem;
+}
+.preview-info dt {
+	color: var(--muted);
+}
+.preview-info dd {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+/* The details button of the preview, while the details show. */
+.icon-btn.preview-info-btn[aria-expanded="true"] {
+	background: var(--accent-soft);
+	color: var(--accent);
 }
 
 /* Toasts */
 
+/* The page's container, and one in each open dialog: a manual popover
+   (see ui.js), whose default box is reset here. */
 .toasts {
 	position: fixed;
+	inset: auto;
 	left: 50%;
-	bottom: max(1rem, env(safe-area-inset-bottom));
+	bottom: calc(1rem + env(safe-area-inset-bottom));
 	z-index: 60;
+	height: auto;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	overflow: visible;
 	display: flex;
 	flex-direction: column;
 	align-items: center;
@@ -1542,6 +1723,10 @@ tr.selected .row-actions {
 	box-shadow: var(--shadow);
 	pointer-events: auto;
 	animation: toast-in 0.18s ease-out;
+}
+/* Moved out of a dialog that closed: already showing. */
+.toast.moved {
+	animation: none;
 }
 .toast.leaving {
 	opacity: 0;
@@ -1599,9 +1784,11 @@ tr.selected .row-actions {
 	height: 14px;
 	stroke-width: 2.1;
 }
-.share-badge:hover {
-	background: var(--accent);
-	color: var(--accent-contrast);
+@media (hover: hover) {
+	.share-badge:hover {
+		background: var(--accent);
+		color: var(--accent-contrast);
+	}
 }
 
 select.input {
@@ -1626,6 +1813,7 @@ select.input {
 	min-width: 0;
 }
 .share-url {
+	min-width: 0;
 	font-family: var(--mono);
 	font-size: 0.86rem;
 }
@@ -1643,6 +1831,14 @@ select.input {
 	display: grid;
 	gap: 0.3rem;
 	min-width: 0;
+}
+/* With the share button too, the buttons go under the link, so that the
+   link keeps the whole width. */
+.share-link.has-share .input-group {
+	flex-wrap: wrap;
+}
+.share-link.has-share .input-group .input {
+	flex-basis: 100%;
 }
 .share-hint {
 	display: flex;
@@ -1733,11 +1929,14 @@ select.input {
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
-.share-path:hover .share-path-text {
-	color: var(--accent);
-	text-decoration: underline;
-	text-underline-offset: 2px;
+@media (hover: hover) {
+	.share-path:hover .share-path-text {
+		color: var(--accent);
+		text-decoration: underline;
+		text-underline-offset: 2px;
+	}
 }
+
 .share-lock {
 	display: inline-flex;
 	color: var(--muted);
@@ -1745,6 +1944,17 @@ select.input {
 .share-lock .icon {
 	width: 16px;
 	height: 16px;
+}
+/* Shown next to the lock on small screens, where its tooltip is not
+   available. */
+.share-lock-text {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0 0 0 0);
+	white-space: nowrap;
 }
 .share-meta {
 	display: flex;
@@ -1764,6 +1974,70 @@ select.input {
 }
 .share-item-actions .share-link {
 	flex: 1;
+}
+
+/* Row actions sheet (the "more" button of a row) */
+
+.sheet-meta {
+	margin: 0 0 0.5rem;
+	color: var(--muted);
+	font-size: 0.88rem;
+	overflow-wrap: anywhere;
+}
+.sheet-actions {
+	display: grid;
+	margin: 0 -0.5rem;
+	padding: 0;
+	list-style: none;
+}
+.sheet-item {
+	display: flex;
+	align-items: center;
+	gap: 0.85rem;
+	width: 100%;
+	min-height: 48px;
+	padding: 0 0.75rem;
+	border: 0;
+	border-radius: var(--radius-sm);
+	background: none;
+	color: var(--text);
+	font-weight: 550;
+	text-align: left;
+	cursor: pointer;
+}
+.sheet-item .icon {
+	color: var(--muted);
+}
+.sheet-item.danger,
+.sheet-item.danger .icon {
+	color: var(--danger);
+}
+.sheet-item[aria-pressed="true"],
+.sheet-item[aria-pressed="true"] .icon {
+	color: var(--accent);
+	font-weight: 650;
+}
+.sheet-check {
+	margin-left: auto;
+}
+.sheet-item:active {
+	background: var(--surface-2);
+}
+@media (hover: hover) {
+	.sheet-item:hover {
+		background: var(--surface-hover);
+	}
+}
+.dialog-sheet .dialog-body {
+	padding-bottom: 1rem;
+}
+.dialog-sheet .dialog-title {
+	white-space: normal;
+	overflow-wrap: anywhere;
+	display: -webkit-box;
+	-webkit-line-clamp: 3;
+	-webkit-box-orient: vertical;
+	font-size: 1rem;
 }
 .share-empty {
 	display: flex;
@@ -1792,9 +2066,12 @@ select.input {
 	overflow-wrap: anywhere;
 	text-decoration: none;
 }
-.update-link:hover {
-	text-decoration: underline;
+@media (hover: hover) {
+	.update-link:hover {
+		text-decoration: underline;
+	}
 }
+
 .update-link .icon {
 	width: 14px;
 	height: 14px;
@@ -1805,8 +2082,16 @@ select.input {
 	color: var(--muted);
 	font-size: 0.9rem;
 }
-.update-command {
+.update-command-line {
+	display: flex;
+	align-items: center;
+	gap: 0.4rem;
 	margin: 0 0 0.75rem;
+}
+.update-command {
+	flex: 1;
+	min-width: 0;
+	margin: 0;
 	padding: 0.5rem 0.7rem;
 	overflow-x: auto;
 	border: 1px solid var(--border);
@@ -1936,9 +2221,12 @@ select.input {
 	font-size: 0.85rem;
 	text-decoration: none;
 }
-.license-link:hover {
-	text-decoration: underline;
+@media (hover: hover) {
+	.license-link:hover {
+		text-decoration: underline;
+	}
 }
+
 .license-link-text {
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -1957,9 +2245,12 @@ select.input {
 	font-size: 0.85rem;
 	cursor: pointer;
 }
-.license-files summary:hover {
-	color: var(--text);
+@media (hover: hover) {
+	.license-files summary:hover {
+		color: var(--text);
+	}
 }
+
 .license-files[open] summary {
 	margin-bottom: 0.4rem;
 }
@@ -2072,6 +2363,11 @@ select.input {
 	color: var(--muted);
 	font-size: 0.86rem;
 }
+/* Out of the grid while empty, so that it adds no gap, but kept in the
+   accessibility tree: it is a live region. */
+.share-note:empty {
+	position: absolute;
+}
 .share-unlock {
 	display: grid;
 	gap: 0.6rem;
@@ -2125,15 +2421,6 @@ select.input {
 	margin: 0.5rem 0 0;
 }
 
-@media (max-width: 420px) {
-	.share-card {
-		padding: 1.15rem 1rem 1.25rem;
-	}
-	.share-actions .btn {
-		flex: 1;
-	}
-}
-
 @keyframes fade-in {
 	from {
 		opacity: 0;
@@ -2151,6 +2438,17 @@ select.input {
 		transform: translateY(10px);
 	}
 }
+@keyframes toast-in-top {
+	from {
+		opacity: 0;
+		transform: translateY(-10px);
+	}
+}
+@keyframes sheet-in {
+	from {
+		transform: translateY(100%);
+	}
+}
 
 @media (prefers-reduced-motion: reduce) {
 	*,
@@ -2163,6 +2461,34 @@ select.input {
 
 /* Responsive */
 
+/* The buttons of the top bar show a tooltip only when their label is
+   hidden. */
+.topbar-right .has-tooltip::after {
+	display: none;
+}
+
+@media (max-width: 960px) {
+	/* The top bar keeps one row: its buttons show their icons only, and a
+	   long user name is truncated. */
+	.topbar {
+		gap: 0.75rem;
+	}
+	.topbar .label {
+		display: none;
+	}
+	.topbar-right .has-tooltip::after {
+		display: block;
+	}
+	.topbar .btn {
+		width: 40px;
+		min-height: 40px;
+		padding: 0;
+	}
+	.search {
+		min-width: 200px;
+	}
+}
+
 @media (max-width: 960px) {
 	.usage {
 		display: none;
@@ -2172,14 +2498,33 @@ select.input {
 	}
 }
 
+/* Touch screens with room for the table: the row shows download and
+   "more", which opens a sheet with every action. */
+@media (pointer: coarse) and (min-width: 761px) {
+	.col-actions {
+		width: 108px;
+	}
+	.row-actions.has-more > :not(:first-child, .row-more) {
+		display: none;
+	}
+	.row-actions.has-more > .row-more {
+		display: inline-flex;
+	}
+}
+
+/* Sorting by size or date on small screens, where those columns are
+   hidden: a button that opens a sheet with the choices. */
+.sort-menu-btn {
+	display: none;
+}
+
 @media (max-width: 760px) {
 	:root {
-		--topbar-h: 104px;
+		--gutter: 0.85rem;
 	}
 	.topbar {
 		flex-wrap: wrap;
 		gap: 0.5rem 0.75rem;
-		padding: 0.6rem 0.85rem;
 	}
 	.search {
 		order: 3;
@@ -2191,24 +2536,16 @@ select.input {
 		gap: 0.25rem;
 	}
 	.subbar {
-		padding: 0.75rem 0.85rem 0.5rem;
+		padding-top: 0.75rem;
 	}
-	.selection-bar,
-	.search-banner {
-		margin-left: 0.85rem;
-		margin-right: 0.85rem;
+	/* Shares the row with the toolbar when both fit, and scrolls. */
+	.breadcrumbs {
+		flex: 1 1 120px;
 	}
-	.list {
-		margin: 0 0.85rem 0.85rem;
-	}
-	.toolbar .label,
-	.topbar .label,
-	.selection-actions .label {
+	.toolbar .label {
 		display: none;
 	}
-	.toolbar .btn,
-	.topbar .btn,
-	.selection-actions .btn {
+	.toolbar .btn {
 		width: 40px;
 		min-height: 40px;
 		padding: 0;
@@ -2220,17 +2557,407 @@ select.input {
 	.row-meta {
 		display: flex;
 	}
-	.col-actions {
-		width: 48px;
+	.row-meta-compact {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
-	.row-actions .icon-btn:not(:first-child) {
+	/* Search results: the folder on a line of its own, then size and
+	   date, so that neither is cut to nothing. */
+	.files.searching .row-meta {
+		flex-direction: column;
+		gap: 0;
+	}
+	.files.searching .row-meta-compact {
+		display: block;
+	}
+	.row-location {
+		align-self: flex-start;
+		max-width: 100%;
+		white-space: nowrap;
+	}
+	.files .col-actions {
+		width: 52px;
+		padding: 0 0.35rem 0 0;
+	}
+	.row-actions.has-more > :not(.row-more) {
 		display: none;
+	}
+	.row-actions.has-more > .row-more {
+		display: inline-flex;
 	}
 	.files tbody tr {
 		height: 60px;
 	}
 	.crumb {
 		max-width: 18ch;
+	}
+	.files thead .sort-btn[data-sort="name"] {
+		display: none;
+	}
+	.sort-menu-btn {
+		display: inline-flex;
+	}
+	/* The read-only badge goes under the name, so that the top bar keeps
+	   two rows with a long user name. */
+	.user {
+		flex-direction: column;
+		align-items: flex-end;
+		gap: 0.1rem;
+	}
+	.user-name {
+		max-width: 100%;
+		line-height: 1.2;
+	}
+	.ro-badge {
+		padding: 0 0.3rem;
+		font-size: 0.62rem;
+	}
+
+	/* The selection bar becomes a bar at the bottom of the screen, with
+	   labelled buttons, in reach of the thumb. */
+	.selection-bar {
+		position: fixed;
+		top: auto;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 30;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		gap: 0 0.5rem;
+		margin: 0;
+		padding: 0.25rem var(--pad-r) calc(0.35rem + env(safe-area-inset-bottom))
+			var(--pad-l);
+		border-width: 1px 0 0;
+		border-radius: 16px 16px 0 0;
+		box-shadow: 0 -6px 24px rgb(15 23 42 / 0.14);
+		animation: sheet-in 0.16s ease-out;
+	}
+	.selection-count {
+		padding-left: 0.5rem;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.selection-actions {
+		grid-column: 1 / -1;
+		grid-row: 2;
+		flex-wrap: nowrap;
+		gap: 0.25rem;
+		margin-left: 0;
+	}
+	.selection-actions .btn {
+		flex: 1 1 auto;
+		flex-direction: column;
+		gap: 0.15rem;
+		min-width: 0;
+		min-height: 54px;
+		padding: 0.3rem 0.25rem;
+		border-color: transparent;
+		background: none;
+		font-size: 0.72rem;
+	}
+	.selection-actions .btn .icon {
+		width: 22px;
+		height: 22px;
+	}
+	.selection-actions .label {
+		max-width: 100%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.selection-actions .btn:active:not(:disabled) {
+		background: color-mix(in srgb, var(--accent) 14%, transparent);
+	}
+	/* Room to scroll the last rows above the bars at the bottom; their
+	   heights are measured in app.js. */
+	.list {
+		margin-bottom: calc(
+			max(var(--gutter), env(safe-area-inset-bottom)) +
+			var(--selection-bar-h, 0px) +
+			var(--uploads-h, 0px)
+		);
+	}
+	.uploads {
+		bottom: max(
+			calc(1rem + env(safe-area-inset-bottom)),
+			calc(var(--selection-bar-h, 0px) + 0.5rem)
+		);
+		max-height: min(50dvh, 520px);
+	}
+	/* Long names wrap in dialog titles and lists instead of being cut,
+	   as the full name in their tooltips is not shown on touch. */
+	.dialog-title {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		line-height: 1.3;
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+	.dialog-preview .preview-title {
+		display: inline;
+	}
+	.share-path-text,
+	.picker-name {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+	.share-lock {
+		align-items: center;
+		gap: 0.25rem;
+		flex: none;
+	}
+	.share-lock-text {
+		position: static;
+		width: auto;
+		height: auto;
+		margin: 0;
+		overflow: visible;
+		clip: auto;
+		font-size: 0.8rem;
+	}
+
+	/* The row actions sheet comes up from the bottom. */
+	.dialog-sheet {
+		width: 100vw;
+		max-width: none;
+		max-height: calc(100dvh - 3rem);
+		margin: auto 0 0;
+		border-width: 1px 0 0;
+		border-radius: 16px 16px 0 0;
+	}
+	.dialog-sheet[open] {
+		animation: sheet-in 0.18s ease-out;
+	}
+	.dialog-sheet .dialog-header {
+		padding-left: max(1.25rem, env(safe-area-inset-left));
+		padding-right: max(0.75rem, env(safe-area-inset-right));
+	}
+	.dialog-sheet .dialog-body {
+		padding: 0.25rem max(1.25rem, env(safe-area-inset-right))
+			max(1rem, env(safe-area-inset-bottom))
+			max(1.25rem, env(safe-area-inset-left));
+	}
+}
+
+/* Phones, also in landscape. */
+@media (max-width: 760px), (max-height: 500px) {
+	/* Toasts at the top, where they do not cover the last rows, the
+	   selection bar or the uploads. */
+	.toasts {
+		top: max(0.75rem, env(safe-area-inset-top));
+		bottom: auto;
+	}
+	.toast {
+		animation-name: toast-in-top;
+	}
+	.toast.leaving {
+		transform: translateY(-6px);
+	}
+	/* The preview fills the screen. */
+	.dialog-preview {
+		width: 100vw;
+		height: 100dvh;
+		max-width: none;
+		max-height: none;
+		border: 0;
+		border-radius: 0;
+	}
+	.dialog-preview .dialog-header {
+		padding: max(0.6rem, env(safe-area-inset-top))
+			max(0.75rem, env(safe-area-inset-right)) 0.6rem
+			max(1rem, env(safe-area-inset-left));
+	}
+}
+@media (max-height: 500px) {
+	.dialog-preview .dialog-header {
+		padding-top: max(0.3rem, env(safe-area-inset-top));
+		padding-bottom: 0.3rem;
+	}
+	/* Phone landscape: little height, so the breadcrumbs and the toolbar
+	   (icons only) share a row, and more of the list shows. */
+	.subbar {
+		flex-wrap: nowrap;
+		padding-top: 0.5rem;
+	}
+	.breadcrumbs {
+		flex: 1 1 120px;
+	}
+	.toolbar {
+		flex-wrap: nowrap;
+	}
+	.toolbar .label {
+		display: none;
+	}
+	.toolbar .btn {
+		width: 40px;
+		min-height: 40px;
+		padding: 0;
+	}
+	.uploads {
+		max-height: 50dvh;
+	}
+	/* The actions sheet in two columns, so that every item shows. */
+	.dialog-sheet {
+		width: min(560px, calc(100vw - 2rem));
+	}
+	.dialog-sheet .dialog-title {
+		-webkit-line-clamp: 1;
+	}
+	.sheet-meta {
+		margin-bottom: 0.25rem;
+	}
+	.sheet-actions {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+	.sheet-item {
+		min-height: 44px;
+	}
+}
+
+/* Touch screens: the previous and next buttons and the header buttons go
+   into a bar under the file, so that they do not cover it and the header
+   keeps its width for the name. Keep the query in sync with
+   PREVIEW_TOUCH_LAYOUT in app.js, which moves the buttons. */
+@media (max-width: 760px), (pointer: coarse) {
+	.preview-wrap {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto;
+		grid-template-rows: minmax(0, 1fr) auto auto;
+		padding-bottom: env(safe-area-inset-bottom);
+	}
+	.preview-stage {
+		grid-column: 1 / -1;
+		grid-row: 1;
+	}
+	.preview-info {
+		position: static;
+		grid-column: 1 / -1;
+		grid-row: 2;
+		padding-bottom: 0.75rem;
+	}
+	.preview-nav {
+		position: static;
+		grid-row: 3;
+		grid-column: 1;
+		margin: 0.35rem 0 0.35rem max(0.5rem, env(safe-area-inset-left));
+		box-shadow: none;
+		transform: none;
+	}
+	.preview-nav.next {
+		grid-column: 3;
+		margin: 0.35rem max(0.5rem, env(safe-area-inset-right)) 0.35rem 0;
+	}
+	.preview-actions {
+		display: flex;
+		grid-column: 2;
+		grid-row: 3;
+		align-items: center;
+		justify-content: center;
+		gap: 0.25rem;
+		min-width: 0;
+	}
+}
+
+/* Touch screens: targets of at least 40px, inputs of at least 16px (iOS
+   zooms into smaller ones on focus), and feedback on press instead of the
+   hover styles. */
+@media (pointer: coarse) {
+	.input,
+	.input.share-url,
+	.input.share-url.compact {
+		font-size: 16px;
+	}
+	.btn {
+		min-height: 44px;
+	}
+	.btn.small,
+	.input.share-url.compact {
+		min-height: 40px;
+	}
+	.icon-btn {
+		width: 44px;
+		height: 44px;
+	}
+	.icon-btn.small {
+		width: 40px;
+		height: 40px;
+	}
+	.link-btn {
+		padding: 0.6rem 0.8rem;
+	}
+	.brand {
+		min-height: 44px;
+	}
+	.brand-group {
+		gap: 0.6rem;
+	}
+	.brand-pill {
+		min-height: 28px;
+	}
+	/* A bigger hit area than the pill (::after is the tooltip). */
+	.brand-pill::before,
+	.share-badge::before {
+		content: "";
+		position: absolute;
+		inset: -8px -4px;
+	}
+	.share-badge {
+		position: relative;
+	}
+	.share-badge::before {
+		inset: -8px;
+	}
+	.sort-btn,
+	.crumb,
+	.share-path {
+		min-height: 40px;
+	}
+	.name-btn {
+		padding-block: 0.5rem;
+	}
+	.name-line {
+		gap: 0.6rem;
+	}
+	.picker-item {
+		min-height: 44px;
+	}
+	.dialog-header-actions {
+		gap: 0.35rem;
+	}
+	.license-files summary {
+		min-height: 40px;
+		padding-block: 0.6rem;
+	}
+	.license-link {
+		min-height: 40px;
+	}
+	.btn:active:not(:disabled),
+	.icon-btn:active:not(:disabled),
+	.brand-pill:active,
+	.sort-btn:active,
+	a.crumb:active,
+	.picker-item:active:not(:disabled) {
+		background: var(--surface-2);
+	}
+	.btn.primary:active:not(:disabled) {
+		background: var(--accent-hover);
+	}
+	.brand-version.has-update:active {
+		background: var(--accent-hover);
+	}
+	.btn.danger:active:not(:disabled) {
+		background: var(--danger-soft);
+	}
+	/* One scroller only: the page. */
+	.share-preview .preview-text {
+		max-height: none;
+		overflow: visible;
 	}
 }
 
@@ -2302,9 +3029,40 @@ select.input {
 	}
 	.dialog-licenses {
 		width: 100vw;
+		height: 100dvh;
 		max-width: none;
 		max-height: 100dvh;
+		border: 0;
 		border-radius: 0;
+	}
+	.dialog-licenses .dialog-form {
+		height: 100%;
+	}
+	/* Full screen: keep the header and the buttons out of the status bar
+	   and the home indicator of an installed app. */
+	.dialog-licenses .dialog-header {
+		padding: max(0.85rem, env(safe-area-inset-top))
+			max(0.75rem, env(safe-area-inset-right)) 0.5rem
+			max(1.25rem, env(safe-area-inset-left));
+	}
+	.dialog-licenses .dialog-body {
+		flex: 1;
+		padding-left: max(1.25rem, env(safe-area-inset-left));
+		padding-right: max(1.25rem, env(safe-area-inset-right));
+	}
+	.dialog-licenses .dialog-actions {
+		padding: 0.75rem max(1.25rem, env(safe-area-inset-right))
+			max(1.1rem, env(safe-area-inset-bottom))
+			max(1.25rem, env(safe-area-inset-left));
+	}
+	/* The command wraps instead of scrolling sideways. */
+	.update-command {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	/* One scroller only: the dialog body. */
+	.license-text {
+		max-height: none;
 	}
 	.license-item {
 		padding: 0.65rem 0.7rem;
@@ -2316,11 +3074,116 @@ select.input {
 	.col-icon {
 		width: 36px;
 	}
-	.dialog-preview {
-		width: 100vw;
-		height: 100dvh;
-		max-width: none;
-		max-height: none;
-		border-radius: 0;
+	/* A copy button (and share button) under the link, so that more of
+	   the link shows. */
+	.share-link:not(.compact) .input-group {
+		flex-wrap: wrap;
+	}
+	.share-link:not(.compact) .input-group .input {
+		flex-basis: 100%;
+	}
+	/* In the list of links, the link takes the whole width, and its copy
+	   button goes under it, next to the revoke button. */
+	.share-item-actions {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 0.35rem 0.5rem;
+	}
+	.share-item-actions .share-link,
+	.share-item-actions .share-link .input-group {
+		display: contents;
+	}
+	.share-item-actions .share-url {
+		grid-column: 1 / -1;
+	}
+	.share-item-actions .field-hint {
+		grid-column: 2;
+		grid-row: 2;
+		margin: 0;
+	}
+	.share-item-actions > .btn {
+		grid-column: 3;
+		grid-row: 2;
+	}
+	/* Public share page */
+	.share-card {
+		padding: 1.15rem 1rem 1.25rem;
+	}
+	.share-actions .btn {
+		flex: 1;
+	}
+	.share-props {
+		grid-template-columns: minmax(0, 1fr);
+		row-gap: 0.1rem;
+	}
+	.share-props dd {
+		margin-bottom: 0.45rem;
+	}
+}
+
+/* Large phones: without the name next to the logo, the top bar keeps two
+   rows also with a long user name. */
+@media (max-width: 480px) {
+	.brand-name {
+		display: none;
+	}
+}
+
+/* Narrow phones: the clear button of the search banner as an icon, on
+   the same row as the text; a narrower actions column, so that more of
+   the name, size and date shows. */
+@media (max-width: 360px) {
+	.search-banner {
+		flex-wrap: nowrap;
+	}
+	.search-info {
+		flex: 1;
+		min-width: 0;
+	}
+	#search-clear {
+		flex: none;
+		width: 40px;
+		min-height: 40px;
+		padding: 0;
+	}
+	#search-clear .icon-slot {
+		display: inline-flex;
+	}
+	#search-clear .label {
+		display: none;
+	}
+	.files .col-actions {
+		width: 48px;
+		padding-right: 0.2rem;
+	}
+}
+
+@media (pointer: coarse) and (max-width: 420px) {
+	.brand-version.has-update,
+	.brand-licenses {
+		min-width: 32px;
+		min-height: 32px;
+	}
+}
+
+/* Public share page in phone landscape: the preview next to the details,
+   so that it is not below the fold. */
+@media (orientation: landscape) and (max-height: 500px) {
+	.share-card:has(.share-preview:not([hidden])) {
+		width: min(100%, 960px);
+	}
+	.share-body:has(> .share-preview:not([hidden])) {
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+		grid-template-rows: repeat(4, auto) 1fr;
+		align-items: start;
+	}
+	.share-body > .share-preview {
+		grid-column: 2;
+		grid-row: 1 / -1;
+	}
+	.share-preview img,
+	.share-preview video {
+		max-height: calc(100dvh - 6rem);
 	}
 }

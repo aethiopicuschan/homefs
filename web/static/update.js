@@ -15,7 +15,7 @@
 import * as api from "./api.js";
 import { t } from "./i18n.js";
 import { confirmDialog, showDialog, toast } from "./ui.js";
-import { h, icon, sleep } from "./util.js";
+import { copyText, h, icon, sleep } from "./util.js";
 
 const RELEASES_URL = "https://github.com/aethiopicuschan/homefs/releases/tag/";
 const DOCKER_PULL = "docker pull aethiopicuschan/homefs:latest";
@@ -440,6 +440,37 @@ async function install(latest, { openDialog = false } = {}) {
 	progress.statusEl?.querySelector("button")?.focus();
 }
 
+/** A command in a code block, with a button that copies it. */
+function commandLine(command) {
+	const pre = h("pre", { class: "update-command" }, command);
+	let timer = 0;
+	const button = h(
+		"button",
+		{
+			type: "button",
+			class: "icon-btn small",
+			"aria-label": t("copyCommand"),
+			title: t("copyCommand"),
+			onclick: async () => {
+				const ok = await copyText(command, pre);
+				clearTimeout(timer);
+				button.classList.toggle("copied", ok);
+				button.replaceChildren(icon(ok ? "check" : "copy"));
+				toast(
+					ok ? t("copied") : t("copyCommandFailed"),
+					ok ? "success" : "error",
+				);
+				timer = setTimeout(() => {
+					button.classList.remove("copied");
+					button.replaceChildren(icon("copy"));
+				}, 2500);
+			},
+		},
+		icon("copy"),
+	);
+	return h("div", { class: "update-command-line" }, pre, button);
+}
+
 /** Opens the update dialog. Does nothing while it is already open. */
 function openUpdateDialog() {
 	const open = document.querySelector("dialog.dialog-update[open]");
@@ -485,7 +516,7 @@ function openUpdateDialog() {
 	} else if (user?.admin) {
 		body.push(
 			h("p", { class: "update-note" }, t("updateManual")),
-			h("pre", { class: "update-command" }, DOCKER_PULL),
+			commandLine(DOCKER_PULL),
 		);
 		if (user.selfUpdateUnavailable)
 			body.push(

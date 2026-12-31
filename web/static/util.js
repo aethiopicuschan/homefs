@@ -125,6 +125,13 @@ const ICONS = {
 		"M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5",
 	],
 	check: ["M5 12.5l4.5 4.5L19 7"],
+	more: ["M5 12h.01", "M12 12h.01", "M19 12h.01"],
+	share: [
+		"M12 3v12",
+		"M8 7l4-4 4 4",
+		"M6 11H5v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8h-1",
+	],
+	sort: ["M7 4v16", "M3 16l4 4 4-4", "M17 20V4", "M13 8l4-4 4 4"],
 	alert: ["M12 8v5", "M12 16.5v.01", "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z"],
 	info: ["M12 11v5", "M12 7.5v.01", "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z"],
 	retry: ["M4 12a8 8 0 1 0 2.34-5.66", "M4 4v5h5"],
@@ -437,4 +444,36 @@ export function nameProblem(name, allowSlash) {
 		if (encoder.encode(part).length > 255) return "errNameTooLong";
 	}
 	return "";
+}
+
+/**
+ * Copies text to the clipboard. Falls back to selecting target and the legacy
+ * copy command, because the Clipboard API is missing on plain-HTTP origins
+ * such as LAN addresses. target is an <input> or any element holding the
+ * text. Resolves to true on success; on failure target stays selected so the
+ * user can copy it by hand.
+ */
+export async function copyText(text, target) {
+	try {
+		if (navigator.clipboard && window.isSecureContext) {
+			await navigator.clipboard.writeText(text);
+			return true;
+		}
+	} catch {
+		// Permission denied or unsupported; try the fallback.
+	}
+	if (target instanceof HTMLInputElement) {
+		target.focus();
+		target.select();
+		// iOS Safari does not select the text of read-only inputs with
+		// select() alone.
+		target.setSelectionRange(0, target.value.length);
+	} else {
+		window.getSelection()?.selectAllChildren(target);
+	}
+	try {
+		return document.execCommand("copy");
+	} catch {
+		return false;
+	}
 }
