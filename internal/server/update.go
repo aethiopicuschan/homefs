@@ -48,6 +48,28 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, versionResponse{Current: s.version, Latest: latest})
 }
 
+// handleVersionCheck is POST /api/version/check: like GET /api/version, but
+// it asks GitHub again instead of answering from the cache (at most once a
+// minute server-wide, see update.Checker.Refresh). Unlike GET, it reports
+// why the latest version is unknown: 409 if checks are disabled
+// (check_updates = false) and 502 if GitHub could not be asked.
+func (s *Server) handleVersionCheck(w http.ResponseWriter, r *http.Request) {
+	if s.checker == nil || !s.checker.Enabled() {
+		writeError(w, http.StatusConflict, update.ErrCheckDisabled.Error())
+		return
+	}
+	latest, err := s.checker.Refresh(r.Context())
+	if err != nil {
+		if r.Context().Err() != nil {
+			// The client went away; nobody reads the answer.
+			return
+		}
+		writeError(w, http.StatusBadGateway, "cannot check for the latest version: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, versionResponse{Current: s.version, Latest: latest})
+}
+
 // selfUpdateSupported returns nil if POST /api/update can install updates.
 func (s *Server) selfUpdateSupported() error {
 	if s.updater == nil {

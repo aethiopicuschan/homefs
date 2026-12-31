@@ -22,6 +22,9 @@ const (
 	// FailureTTL is how long a failed check is cached, so that GitHub is not
 	// asked on every request while it is unreachable.
 	FailureTTL = 15 * time.Minute
+	// RefreshInterval is the minimum time between two lookups forced by
+	// Refresh. A Refresh within it returns the last result instead.
+	RefreshInterval = time.Minute
 
 	// checkTimeout bounds one request to the GitHub API.
 	checkTimeout = 10 * time.Second
@@ -29,13 +32,13 @@ const (
 	maxReleaseBody = 1 << 20
 )
 
-// ErrCheckDisabled is returned by Checker.Latest when update checks are
-// turned off (check_updates = false).
+// ErrCheckDisabled is returned by Checker.Latest and Checker.Refresh when
+// update checks are turned off (check_updates = false).
 var ErrCheckDisabled = errors.New("update checks are disabled (check_updates = false)")
 
 // Checker looks up the latest published HomeFS release on GitHub. Results
 // are cached, and concurrent callers share a single request. Nothing is
-// fetched until Latest is called.
+// fetched until Latest or Refresh is called.
 type Checker struct {
 	current string
 	enabled bool
@@ -48,6 +51,13 @@ type Checker struct {
 	latest  string
 	err     error
 	expires time.Time
+	// fetched is when the last fetch started; zero before the first.
+	fetched time.Time
+	// lastLatest and lastErr are the result of the last finished fetch.
+	// They differ from latest and err when a failed Refresh kept the
+	// cached success.
+	lastLatest string
+	lastErr    error
 	// flight is the running fetch, or nil.
 	flight *flight
 	// maxBody is the maximum size of the release JSON.
@@ -56,7 +66,9 @@ type Checker struct {
 
 // flight is a fetch shared by concurrent callers.
 type flight struct {
-	done   chan struct{}
+	done chan struct{}
+	// forced is set for a fetch started by Refresh.
+	forced bool
 	latest string
 	err    error
 }
@@ -145,12 +157,48 @@ func (c *Checker) Latest(ctx context.Context) (string, error) {
 	}
 	f := c.flight
 	if f == nil {
-		f = &flight{done: make(chan struct{})}
-		c.flight = f
-		go c.run(context.WithoutCancel(ctx), f)
+		f = c.start(ctx, false)
 	}
 	c.mu.Unlock()
+	return wait(ctx, f)
+}
 
+// Refresh looks up the latest published release again, ignoring the cached
+// result, and caches the answer like Latest. To keep GitHub from being asked
+// too often, a lookup that is already running is shared, and if one started
+// less than RefreshInterval ago, its (cached) result is returned instead of
+// asking again. A failed forced lookup does not replace a cached success
+// that is still fresh, but is returned again by Refresh calls within
+// RefreshInterval. Errors are as for Latest.
+func (c *Checker) Refresh(ctx context.Context) (string, error) {
+	if !c.enabled {
+		return "", ErrCheckDisabled
+	}
+	c.mu.Lock()
+	f := c.flight
+	if f == nil {
+		if !c.fetched.IsZero() && c.now().Sub(c.fetched) < RefreshInterval {
+			latest, err := c.lastLatest, c.lastErr
+			c.mu.Unlock()
+			return latest, err
+		}
+		f = c.start(ctx, true)
+	}
+	c.mu.Unlock()
+	return wait(ctx, f)
+}
+
+// start starts a fetch; c.mu must be held.
+func (c *Checker) start(ctx context.Context, forced bool) *flight {
+	f := &flight{done: make(chan struct{}), forced: forced}
+	c.flight = f
+	c.fetched = c.now()
+	go c.run(context.WithoutCancel(ctx), f)
+	return f
+}
+
+// wait returns the result of f, or the error of ctx if it ends first.
+func wait(ctx context.Context, f *flight) (string, error) {
 	select {
 	case <-f.done:
 		return f.latest, f.err
@@ -168,8 +216,15 @@ func (c *Checker) run(ctx context.Context, f *flight) {
 		c.logger.Warn("checking for a new HomeFS release failed", "error", f.err)
 	}
 	c.mu.Lock()
-	c.latest, c.err = f.latest, f.err
-	c.expires = c.now().Add(ttl)
+	now := c.now()
+	// A failed manual check keeps a known latest version for the
+	// notice; the caller of Refresh still gets the error.
+	keep := f.err != nil && f.forced && c.err == nil && c.latest != "" && now.Before(c.expires)
+	if !keep {
+		c.latest, c.err = f.latest, f.err
+		c.expires = now.Add(ttl)
+	}
+	c.lastLatest, c.lastErr = f.latest, f.err
 	c.flight = nil
 	c.mu.Unlock()
 	close(f.done)

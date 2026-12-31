@@ -73,6 +73,135 @@ func TestVersion(t *testing.T) {
 	}
 }
 
+func TestVersionCheck(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		// apiStatus and apiBody are the GitHub answer; apiStatus 0 means
+		// no checker.
+		apiStatus    int
+		apiBody      string
+		checksOff    bool
+		login        func(e *testEnv) *client
+		noCSRF       bool
+		wantStatus   int
+		wantError    string
+		wantLatest   string
+		wantRequests int64
+	}{
+		{
+			name: "not logged in", apiStatus: http.StatusOK, apiBody: `{"tag_name":"v1.3.0"}`,
+			login: func(e *testEnv) *client { return e.client() }, wantStatus: http.StatusUnauthorized, wantError: "not logged in",
+		},
+		{
+			name: "missing CSRF header", apiStatus: http.StatusOK, apiBody: `{"tag_name":"v1.3.0"}`,
+			login: (*testEnv).reader, noCSRF: true, wantStatus: http.StatusForbidden, wantError: "missing X-HomeFS-Request header",
+		},
+		{
+			name: "any user", apiStatus: http.StatusOK, apiBody: `{"tag_name":"v1.3.0"}`,
+			login: (*testEnv).reader, wantStatus: http.StatusOK, wantLatest: "v1.3.0", wantRequests: 1,
+		},
+		{
+			name: "no checker", login: (*testEnv).writer,
+			wantStatus: http.StatusConflict, wantError: "update checks are disabled (check_updates = false)",
+		},
+		{
+			name: "checks disabled", apiStatus: http.StatusOK, apiBody: `{"tag_name":"v1.3.0"}`, checksOff: true,
+			login: (*testEnv).writer, wantStatus: http.StatusConflict, wantError: "update checks are disabled (check_updates = false)",
+		},
+		{
+			name: "GitHub fails", apiStatus: http.StatusInternalServerError,
+			login: (*testEnv).writer, wantStatus: http.StatusBadGateway, wantError: "cannot check for the latest version: GET ", wantRequests: 1,
+		},
+		{
+			name: "invalid tag", apiStatus: http.StatusOK, apiBody: `{"tag_name":"<script>"}`,
+			login: (*testEnv).writer, wantStatus: http.StatusBadGateway, wantError: `latest release has an unexpected tag "<script>"`, wantRequests: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			opts := []server.Option{server.WithVersion("v1.2.3")}
+			var requests func() int64
+			if tt.apiStatus != 0 {
+				api, n := releaseAPI(t, tt.apiStatus, tt.apiBody)
+				requests = n.Load
+				opts = append(opts, server.WithUpdateChecker(update.NewChecker("v1.2.3", !tt.checksOff,
+					update.WithLatestURL(api.URL),
+					update.WithCheckerLogger(discardLogger()),
+				)))
+			}
+			e := newEnvWithOptions(t, opts)
+			c := tt.login(e)
+			headers := map[string]string{}
+			if tt.noCSRF {
+				headers[server.CSRFHeader] = ""
+			}
+			resp := c.do(http.MethodPost, "/api/version/check", nil, headers)
+			require.Equal(t, tt.wantStatus, resp.StatusCode, string(resp.body))
+			if tt.wantError != "" {
+				assert.Contains(t, resp.errorMessage(), tt.wantError)
+			} else {
+				var got map[string]any
+				require.NoError(t, resp.json(&got))
+				assert.Equal(t, map[string]any{"current": "v1.2.3", "latest": tt.wantLatest}, got)
+			}
+			if requests != nil {
+				assert.Equal(t, tt.wantRequests, requests())
+			}
+		})
+	}
+}
+
+func TestVersionCheckCache(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		// advance is the time between the first GET /api/version and the
+		// check.
+		advance      time.Duration
+		wantLatest   string
+		wantRequests int64
+	}{
+		{name: "bypasses the cache", advance: update.RefreshInterval, wantLatest: "v1.4.0", wantRequests: 2},
+		{name: "at most once a minute", advance: update.RefreshInterval - time.Second, wantLatest: "v1.3.0", wantRequests: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			api := newTagAPI(t, "v1.3.0")
+			clk := &clock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+			e := newEnvWithOptions(t, []server.Option{
+				server.WithVersion("v1.2.3"),
+				server.WithUpdateChecker(update.NewChecker("v1.2.3", true,
+					update.WithLatestURL(api.URL),
+					update.WithCheckerClock(clk.Now),
+					update.WithCheckerLogger(discardLogger()),
+				)),
+			})
+			c := e.reader()
+			var got map[string]any
+			require.NoError(t, c.get("/api/version").json(&got))
+			assert.Equal(t, "v1.3.0", got["latest"])
+
+			api.set("v1.4.0")
+			clk.Advance(tt.advance)
+			want := map[string]any{"current": "v1.2.3", "latest": tt.wantLatest}
+			for range 2 {
+				resp := c.do(http.MethodPost, "/api/version/check", nil, nil)
+				require.Equal(t, http.StatusOK, resp.StatusCode, string(resp.body))
+				assert.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+				require.NoError(t, resp.json(&got))
+				assert.Equal(t, want, got)
+			}
+			// GET /api/version answers with the new result from the cache.
+			require.NoError(t, c.get("/api/version").json(&got))
+			assert.Equal(t, want, got)
+			assert.Equal(t, tt.wantRequests, api.requests.Load())
+		})
+	}
+}
+
 func TestUpdate(t *testing.T) {
 	t.Parallel()
 	installed := update.Result{Version: "v1.3.0", Path: "/usr/local/bin/homefs"}

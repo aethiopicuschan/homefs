@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -161,4 +162,17 @@ func assetServer(t *testing.T, files map[string][]byte) (srv *httptest.Server, r
 
 func discardLogger() *slog.Logger {
 	return slog.New(slog.DiscardHandler)
+}
+
+// assertResult asserts that a lookup returned want, or an error containing
+// wantErr if it is not empty.
+func assertResult(t *testing.T, want, wantErr, got string, err error) {
+	t.Helper()
+	if wantErr != "" {
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), wantErr)
+	} else {
+		require.NoError(t, err)
+	}
+	assert.Equal(t, want, got)
 }

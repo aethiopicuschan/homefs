@@ -195,6 +195,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("POST /api/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/me", s.authed(s.handleMe))
 	mux.HandleFunc("GET /api/version", s.authed(s.handleVersion))
+	mux.HandleFunc("POST /api/version/check", s.authed(s.handleVersionCheck))
 	mux.HandleFunc("POST /api/update", s.authed(s.adminOnly(s.handleUpdate)))
 	mux.HandleFunc("GET /api/licenses", s.handleLicenses)
 	mux.HandleFunc("GET /api/list", s.authed(s.handleList))

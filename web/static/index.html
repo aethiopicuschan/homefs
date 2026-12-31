@@ -94,7 +94,7 @@
 
         <div id="main-view" class="app" hidden>
             <header class="topbar">
-                <div id="brand-group" class="brand-group">
+                <div class="brand-group">
                     <a
                         id="brand-link"
                         class="brand"
@@ -104,27 +104,34 @@
                         <img src="favicon.svg" alt="" width="30" height="30" />
                         <span class="brand-name">HomeFS</span>
                     </a>
-                    <!-- The version link is added by update.js. -->
+                    <!-- The running version: a click checks for updates, or
+                         starts the update when a newer release exists (see
+                         update.js). -->
+                    <button
+                        id="version-btn"
+                        class="brand-pill brand-version has-tooltip tooltip-below"
+                        type="button"
+                        hidden
+                    >
+                        <span class="spinner tiny" aria-hidden="true"></span
+                        ><span class="brand-version-icon" data-icon="up"></span
+                        ><span class="brand-version-text"></span>
+                    </button>
+                    <!-- On small screens only the icon shows, with a tooltip;
+                         the text stays the accessible name. -->
+                    <button
+                        id="licenses-btn"
+                        class="brand-pill brand-licenses has-tooltip tooltip-below"
+                        type="button"
+                        aria-haspopup="dialog"
+                        data-i18n-tooltip="licensesTitle"
+                    >
+                        <span class="brand-licenses-icon" data-icon="info"></span
+                        ><span class="brand-licenses-text" data-i18n="licenses"
+                            >Licenses</span
+                        >
+                    </button>
                 </div>
-                <button
-                    id="licenses-btn"
-                    class="icon-btn small brand-info"
-                    type="button"
-                    data-i18n-label="licensesTitle"
-                    data-i18n-title="licensesTitle"
-                >
-                    <span data-icon="info"></span>
-                </button>
-                <button
-                    id="update-btn"
-                    class="update-pill"
-                    type="button"
-                    aria-haspopup="dialog"
-                    hidden
-                >
-                    <span data-icon="up"></span
-                    ><span class="update-pill-text"></span>
-                </button>
                 <search class="search">
                     <form id="search-form">
                         <label

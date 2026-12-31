@@ -429,53 +429,89 @@ input[type="checkbox"] {
 	flex: none;
 }
 
-.brand-version {
-	align-self: center;
-	padding: 0.05rem 0.4rem;
-	border: 1px solid var(--border);
-	border-radius: 999px;
-	color: var(--muted);
-	font-size: 0.7rem;
-	font-weight: 500;
-	font-variant-numeric: tabular-nums;
-	line-height: 1.4;
-	white-space: nowrap;
-	text-decoration: none;
-}
-
-.brand-info {
-	margin-left: -0.6rem;
-}
-
-.update-pill {
-	position: relative;
+/* Small pills next to the logo: the version and "Licenses". */
+.brand-pill {
 	display: inline-flex;
 	align-items: center;
-	gap: 0.3rem;
+	gap: 0.25rem;
 	flex: none;
-	min-height: 28px;
-	margin-left: -0.5rem;
-	padding: 0.15rem 0.6rem 0.15rem 0.45rem;
-	border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+	min-height: 22px;
+	padding: 0 0.5rem;
+	border: 1px solid var(--border);
 	border-radius: 999px;
-	background: var(--accent-soft);
-	color: var(--accent);
+	background: none;
+	color: var(--muted);
 	font: inherit;
-	font-size: 0.78rem;
-	font-weight: 600;
+	font-size: 0.7rem;
+	font-weight: 500;
 	line-height: 1.2;
 	white-space: nowrap;
 	cursor: pointer;
+	transition:
+		background-color 0.12s,
+		border-color 0.12s,
+		color 0.12s;
 }
-.update-pill:hover {
-	background: var(--accent);
+.brand-pill:hover {
+	border-color: var(--border-strong);
+	background: var(--surface-2);
+	color: var(--text);
+}
+.brand-licenses-icon {
+	display: none;
+}
+/* Its text says what it does; the tooltip is for the icon-only form on
+   small screens. */
+.brand-licenses::after {
+	display: none;
+}
+
+.brand-version {
+	font-variant-numeric: tabular-nums;
+}
+.brand-version.is-busy {
+	cursor: progress;
+}
+.brand-version .spinner,
+.brand-version-icon {
+	display: none;
+}
+.brand-version.is-busy .spinner {
+	display: block;
+}
+.spinner.tiny {
+	width: 10px;
+	height: 10px;
+	border-width: 1.5px;
+}
+/* A newer release exists: an accent pill with an arrow, which updates. */
+.brand-version.has-update {
+	padding-left: 0.4rem;
 	border-color: var(--accent);
+	background: var(--accent);
+	color: var(--accent-contrast);
+	font-weight: 600;
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.brand-version.has-update:hover {
+	border-color: var(--accent-hover);
+	background: var(--accent-hover);
 	color: var(--accent-contrast);
 }
-.update-pill .icon {
-	width: 14px;
-	height: 14px;
-	stroke-width: 2.2;
+.brand-version.has-update .brand-version-icon {
+	display: inline-flex;
+}
+.brand-version.has-update.is-busy .brand-version-icon {
+	display: none;
+}
+.brand-version.has-update .spinner {
+	border-color: color-mix(in srgb, var(--accent-contrast) 35%, transparent);
+	border-top-color: var(--accent-contrast);
+}
+.brand-version-icon .icon {
+	width: 12px;
+	height: 12px;
+	stroke-width: 2.6;
 }
 
 .search {
@@ -964,6 +1000,22 @@ tr.selected .row-actions {
 }
 .has-tooltip:last-child:focus-visible::after {
 	transform: translate(0, 0);
+}
+/* Below the element, for the top bar, where there is no room above. */
+.has-tooltip.tooltip-below::after {
+	top: calc(100% + 6px);
+	bottom: auto;
+	left: 50%;
+	right: auto;
+	transform: translate(-50%, -2px);
+}
+@media (hover: hover) {
+	.has-tooltip.tooltip-below:hover::after {
+		transform: translate(-50%, 0);
+	}
+}
+.has-tooltip.tooltip-below:focus-visible::after {
+	transform: translate(-50%, 0);
 }
 @media (prefers-reduced-motion: reduce) {
 	.has-tooltip::after {
@@ -2180,33 +2232,73 @@ select.input {
 	.crumb {
 		max-width: 18ch;
 	}
-	/* Icon only, so that the first row of the top bar does not wrap. */
-	.update-pill {
-		padding: 0;
-		width: 28px;
-		justify-content: center;
+}
+
+@media (max-width: 420px) and (hover: hover) {
+	.brand-group .has-tooltip.tooltip-below:hover::after {
+		transform: translate(0, 0);
 	}
-	/* Visually hidden, but still the button's accessible name. */
-	.update-pill-text {
+}
+
+@media (max-width: 420px) {
+	/* Hidden, so that the first row of the top bar does not wrap. When a
+	   newer release exists, the version shows as an arrow only: its
+	   accessible name (aria-label) still names both versions. */
+	.brand-name,
+	.brand-version:not(.has-update) {
+		display: none;
+	}
+	.brand-version.has-update {
+		justify-content: center;
+		min-width: 26px;
+		min-height: 26px;
+		padding: 0;
+	}
+	.brand-version.has-update .brand-version-text {
+		display: none;
+	}
+	/* Icon only too, so that the top bar keeps two rows with a long user
+	   name; the text is still the accessible name. */
+	.brand-licenses {
+		justify-content: center;
+		min-width: 26px;
+		min-height: 26px;
+		padding: 0;
+	}
+	.brand-licenses-icon {
+		display: inline-flex;
+	}
+	.brand-licenses-icon .icon {
+		width: 16px;
+		height: 16px;
+	}
+	.brand-licenses-text {
 		position: absolute;
 		width: 1px;
 		height: 1px;
 		margin: -1px;
 		overflow: hidden;
 		clip: rect(0 0 0 0);
+		white-space: nowrap;
 	}
-}
-
-@media (max-width: 420px) {
-	.brand-name,
-	.brand-version {
-		display: none;
+	.brand-licenses::after {
+		display: block;
 	}
-	.brand-info {
-		margin-left: -0.35rem;
+	.topbar {
+		column-gap: 0.5rem;
 	}
-	.update-pill {
-		margin-left: -0.35rem;
+	.brand-group {
+		gap: 0.4rem;
+	}
+	/* The buttons next to the logo are then close to the left edge: keep
+	   their tooltips on the screen by aligning them with the button's left
+	   edge. */
+	.brand-group .has-tooltip.tooltip-below::after {
+		left: 0;
+		transform: translate(0, -2px);
+	}
+	.brand-group .has-tooltip.tooltip-below:focus-visible::after {
+		transform: translate(0, 0);
 	}
 	.dialog-licenses {
 		width: 100vw;

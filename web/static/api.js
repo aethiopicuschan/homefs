@@ -108,6 +108,14 @@ export const version = ({ quiet = false, signal } = {}) =>
 	request("GET", "api/version", { authHandler: !quiet, signal });
 
 /**
+ * POST /api/version/check -> {current, latest} like GET /api/version, but
+ * the server asks GitHub again (at most once a minute). 409 if checks are
+ * disabled, 502 if the check failed.
+ */
+export const checkVersion = () =>
+	request("POST", "api/version/check", { body: {} });
+
+/**
  * POST /api/update -> 202 {version}; admins only. The server installs the
  * latest release (or asks its privileged update helper to) and restarts,
  * which ends every session.

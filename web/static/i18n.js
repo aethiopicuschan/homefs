@@ -115,7 +115,6 @@ const messages = {
 		openLocation: "Open containing folder",
 		openNewTab: "Open in new tab",
 		opensInNewTab: "(opens in a new tab)",
-		sourceRepository: "HomeFS on GitHub",
 		overwrite: "Replace",
 		parentFolder: "Parent folder",
 		password: "Password",
@@ -199,7 +198,6 @@ const messages = {
 		upCancelled: "Cancelled",
 		upConflict: "Already exists",
 		updateAskAdmin: "Ask the administrator of this server to update it.",
-		updateAvailable: "{0} available",
 		updateCheckFailed: "Could not check for the latest version",
 		updateConfirmMessage:
 			"The server restarts after the update. Everyone, including you, is signed out, and uploads and downloads in progress are interrupted.",
@@ -239,6 +237,22 @@ const messages = {
 		usageFree: "{0} free",
 		usageText: "{0} of {1} used",
 		username: "Username",
+		versionCheck: "Check for updates",
+		versionCheckDisabled:
+			"Checking for updates is turned off on this server (check_updates = false).",
+		versionCheckFailed: "Could not check for updates. Try again later.",
+		versionCheckLabel: "{0}, check for updates",
+		versionChecking: "Checking for updates…",
+		versionCheckingLabel: "{0}, checking for updates…",
+		versionLatestRelease: "The latest release is {0}.",
+		versionUpToDate: "You are up to date ({0}).",
+		versionUpdate: "Update to {0}",
+		versionUpdateLabel: "{0}, update to {1}",
+		versionUpdateFound: "You can update to {0}.",
+		versionUpdateStalled: "Update to {0} not confirmed",
+		versionUpdateStalledLabel: "{0}, update to {1} not confirmed",
+		versionUpdating: "Updating to {0}…",
+		versionUpdatingLabel: "{0}, updating to {1}…",
 	},
 	ja: {
 		actions: "操作",
@@ -350,7 +364,6 @@ const messages = {
 		openLocation: "保存場所のフォルダを開く",
 		openNewTab: "新しいタブで開く",
 		opensInNewTab: "（新しいタブで開きます）",
-		sourceRepository: "GitHub の HomeFS リポジトリ",
 		overwrite: "置き換える",
 		parentFolder: "親フォルダ",
 		password: "パスワード",
@@ -433,7 +446,6 @@ const messages = {
 		upCancelled: "キャンセル済み",
 		upConflict: "既に存在します",
 		updateAskAdmin: "更新するには、このサーバーの管理者に依頼してください。",
-		updateAvailable: "{0} が利用可能",
 		updateCheckFailed: "最新バージョンを確認できませんでした",
 		updateConfirmMessage:
 			"更新後にサーバーが再起動します。あなたを含む全員がログアウトされ、実行中のアップロードとダウンロードは中断されます。",
@@ -472,6 +484,24 @@ const messages = {
 		usageFree: "空き {0}",
 		usageText: "{1} 中 {0} 使用",
 		username: "ユーザー名",
+		versionCheck: "更新を確認",
+		versionCheckDisabled:
+			"このサーバーでは更新の確認が無効になっています（check_updates = false）。",
+		versionCheckFailed:
+			"更新を確認できませんでした。しばらくしてからもう一度お試しください。",
+		versionCheckLabel: "{0}、更新を確認",
+		versionChecking: "更新を確認しています…",
+		versionCheckingLabel: "{0}、更新を確認しています…",
+		versionLatestRelease: "最新のリリースは {0} です。",
+		versionUpToDate: "最新版です（{0}）。",
+		versionUpdate: "{0} にアップデートする",
+		versionUpdateLabel: "{0}、{1} にアップデートする",
+		versionUpdateFound: "{0} に更新できます。",
+		versionUpdateStalled: "{0} へのアップデートの完了を確認できませんでした",
+		versionUpdateStalledLabel:
+			"{0}、{1} へのアップデートの完了を確認できませんでした",
+		versionUpdating: "{0} にアップデートしています…",
+		versionUpdatingLabel: "{0}、{1} にアップデートしています…",
 	},
 };
 
@@ -505,7 +535,8 @@ export function t(key, ...args) {
 
 /**
  * Translates static markup: data-i18n (text), data-i18n-placeholder,
- * data-i18n-title and data-i18n-label (aria-label).
+ * data-i18n-title, data-i18n-label (aria-label) and data-i18n-tooltip
+ * (data-tooltip, see .has-tooltip in style.css).
  */
 export function applyI18n(root) {
 	for (const el of root.querySelectorAll("[data-i18n]"))
@@ -516,4 +547,6 @@ export function applyI18n(root) {
 		el.title = t(el.dataset.i18nTitle);
 	for (const el of root.querySelectorAll("[data-i18n-label]"))
 		el.setAttribute("aria-label", t(el.dataset.i18nLabel));
+	for (const el of root.querySelectorAll("[data-i18n-tooltip]"))
+		el.dataset.tooltip = t(el.dataset.i18nTooltip);
 }

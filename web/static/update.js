@@ -1,21 +1,23 @@
-// Version display and update notice.
+// Version badge, update check and update.
 //
 // After sign-in the UI asks GET /api/version for the running and the latest
-// published release. When a newer release exists, a small notice next to the
-// version opens a dialog with a link to the release notes and, for admins of
-// a server that can update itself, an "Update now" button (POST /api/update).
-// The server then installs the update (itself, or through the privileged
-// update helper of the bundled systemd units) and restarts, which signs
-// everybody out; the page polls until the new server answers and reloads
-// itself.
+// published release and shows the running version in a badge in the top bar.
+// While no newer release is known, clicking the badge asks the server to
+// check again right away (POST /api/version/check). When a newer release
+// exists, the badge changes its look and clicking it updates: admins of a
+// server that can update itself confirm and start the update (POST
+// /api/update), everyone else gets a dialog with a link to the release notes
+// and how to update. The server then installs the update (itself, or through
+// the privileged update helper of the bundled systemd units) and restarts,
+// which signs everybody out; the page polls until the new server answers and
+// reloads itself.
 
 import * as api from "./api.js";
 import { t } from "./i18n.js";
 import { confirmDialog, showDialog, toast } from "./ui.js";
 import { h, icon, sleep } from "./util.js";
 
-const REPOSITORY_URL = "https://github.com/aethiopicuschan/homefs";
-const RELEASES_URL = `${REPOSITORY_URL}/releases/tag/`;
+const RELEASES_URL = "https://github.com/aethiopicuschan/homefs/releases/tag/";
 const DOCKER_PULL = "docker pull aethiopicuschan/homefs:latest";
 const UPDATED_STORAGE_KEY = "homefs.updatedTo";
 const POLL_INTERVAL = 2000;
@@ -94,36 +96,14 @@ const els = {};
 let user = null; // {admin, selfUpdate, selfUpdateUnavailable}
 let info = { current: "", latest: "" };
 let seq = 0;
+let checking = false;
 let restarting = false;
 
-/**
- * Wires the version label and the update notice; call once at start-up
- * with the elements of the top bar.
- */
-export function setupUpdates({ brandEl, noticeEl }) {
-	// Built here because the markup must not name external URLs (see
-	// web/embed_test.go). The version opens the repository of HomeFS.
-	els.version = h("span");
-	els.versionLink = h(
-		"a",
-		{
-			class: "brand-version",
-			href: REPOSITORY_URL,
-			target: "_blank",
-			rel: "noopener noreferrer",
-			title: t("sourceRepository"),
-			hidden: true,
-		},
-		els.version,
-		h(
-			"span",
-			{ class: "visually-hidden" },
-			`, ${t("sourceRepository")} ${t("opensInNewTab")}`,
-		),
-	);
-	brandEl.append(els.versionLink);
-	els.notice = noticeEl;
-	els.notice.addEventListener("click", openUpdateDialog);
+/** Wires the version badge of the top bar; call once at start-up. */
+export function setupUpdates(versionEl) {
+	els.badge = versionEl;
+	els.version = versionEl.querySelector(".brand-version-text");
+	els.badge.addEventListener("click", onBadgeClick);
 }
 
 /**
@@ -132,9 +112,75 @@ export function setupUpdates({ brandEl, noticeEl }) {
  */
 export const updateRestarting = () => restarting;
 
+/** Reports whether an update can be installed or is in progress. */
+const updatable = () =>
+	isNewer(info.latest, info.current) || progress.phase !== "idle";
+
+/** Shows info, and what a click does, in the version badge. */
+function render() {
+	const { current, latest } = info;
+	const badge = els.badge;
+	els.version.textContent = current;
+	badge.hidden = current === "";
+	const update = updatable();
+	const busy =
+		checking ||
+		progress.phase === "installing" ||
+		progress.phase === "restarting";
+	// The tooltip has no title attribute, so that browsers do not show a
+	// second, native one; the accessible name names the version too.
+	let tip;
+	let label;
+	if (progress.phase === "timeout") {
+		// A click shows the dialog with the details; it cannot start
+		// another update.
+		tip = t("versionUpdateStalled", latest);
+		label = t("versionUpdateStalledLabel", current, latest);
+	} else if (progress.phase !== "idle") {
+		// A click shows the progress.
+		tip = t("versionUpdating", latest);
+		label = t("versionUpdatingLabel", current, latest);
+	} else if (update) {
+		tip = t("versionUpdate", latest);
+		label = t("versionUpdateLabel", current, latest);
+	} else if (checking) {
+		tip = t("versionChecking");
+		label = t("versionCheckingLabel", current);
+	} else {
+		tip = t("versionCheck");
+		label = t("versionCheckLabel", current);
+	}
+	badge.dataset.tooltip = tip;
+	badge.setAttribute("aria-label", label);
+	badge.classList.toggle("has-update", update);
+	badge.classList.toggle("is-busy", busy);
+	badge.setAttribute("aria-busy", String(busy));
+	// Not disabled while checking: a disabled button would lose the focus.
+	badge.setAttribute("aria-disabled", String(checking));
+	if (update) badge.setAttribute("aria-haspopup", "dialog");
+	else badge.removeAttribute("aria-haspopup");
+}
+
+/**
+ * Clicking the badge updates when a newer release exists (or shows the
+ * progress of a running update), and checks for one otherwise.
+ */
+function onBadgeClick() {
+	if (!updatable()) {
+		checkNow();
+		return;
+	}
+	if (progress.phase === "idle" && user?.admin && user.selfUpdate) {
+		install(info.latest, { openDialog: true });
+		return;
+	}
+	openUpdateDialog();
+}
+
 /**
  * Shows the version of the server for the signed-in user (me is the
- * /api/me response) and the update notice when a newer release exists.
+ * /api/me response) in the badge, which shows whether a newer release
+ * exists.
  */
 export async function refreshVersion(me) {
 	user = {
@@ -152,16 +198,53 @@ export async function refreshVersion(me) {
 	}
 	if (mine !== seq) return;
 	info = { current: str(res?.current), latest: str(res?.latest) };
-	els.version.textContent = info.current;
-	els.versionLink.hidden = info.current === "";
-	const newer = isNewer(info.latest, info.current);
-	els.notice.hidden = !newer;
-	if (newer) {
-		// The text is the accessible name, also where it is visually hidden.
-		const text = t("updateAvailable", info.latest);
-		els.notice.title = text;
-		els.notice.querySelector(".update-pill-text").textContent = text;
+	render();
+}
+
+/** Message for a failed POST /api/version/check. */
+function checkError(err) {
+	if (!(err instanceof api.APIError)) return t("errUnexpected");
+	switch (err.status) {
+		case 0:
+			return t("errNetwork");
+		case 409:
+			return t("versionCheckDisabled");
+		default:
+			return t("versionCheckFailed");
 	}
+}
+
+/**
+ * Asks the server to look up the latest release now and reports the result
+ * in a toast. The server asks GitHub at most once a minute and otherwise
+ * answers with the last result, which is just as good here.
+ */
+async function checkNow() {
+	if (checking || restarting) return;
+	checking = true;
+	render();
+	const mine = ++seq;
+	let res;
+	try {
+		res = await api.checkVersion();
+	} catch (err) {
+		checking = false;
+		render();
+		// A 401 shows the sign-in form instead.
+		if (!(err instanceof api.APIError && err.status === 401))
+			toast(checkError(err), "error");
+		return;
+	}
+	checking = false;
+	if (mine === seq)
+		info = { current: str(res?.current), latest: str(res?.latest) };
+	render();
+	const { current, latest } = info;
+	if (isNewer(latest, current)) toast(t("versionUpdateFound", latest), "info");
+	else if (!isRelease(current) && isRelease(latest))
+		toast(t("versionLatestRelease", latest), "info");
+	else if (isRelease(latest)) toast(t("versionUpToDate", current), "success");
+	else toast(t("versionCheckFailed"), "error");
 }
 
 /** Shows a notice after the page reloaded because of an update. */
@@ -272,12 +355,13 @@ function renderStatus() {
 				t("reload"),
 			)
 		: null;
+	// replaceChildren would insert a null as the text "null".
 	el.replaceChildren(
 		st.kind === "busy"
 			? h("span", { class: "spinner small", "aria-hidden": "true" })
 			: icon("alert"),
 		h("span", {}, st.text),
-		extra,
+		...(extra ? [extra] : []),
 	);
 }
 
@@ -294,8 +378,19 @@ function setStatus(kind, text, reload = false) {
 // dialog is only usable while no update runs.
 let syncDialog = () => {};
 
-/** Installs the update to latest; the dialog shows the progress. */
-async function install(latest) {
+/** Records a new phase and shows it in the badge and the open dialog. */
+function setPhase(phase) {
+	progress.phase = phase;
+	render();
+	syncDialog();
+}
+
+/**
+ * Installs the update to latest after asking for confirmation. The update
+ * dialog shows the progress; openDialog opens it once the update starts
+ * (when it was started from the badge rather than from the dialog).
+ */
+async function install(latest, { openDialog = false } = {}) {
 	if (progress.phase !== "idle") return;
 	const ok = await confirmDialog({
 		title: t("updateConfirmTitle", latest),
@@ -304,23 +399,22 @@ async function install(latest) {
 		danger: true,
 	});
 	if (!ok || progress.phase !== "idle") return;
-	progress.phase = "installing";
 	setStatus("busy", t("updateInstalling", latest));
-	syncDialog();
+	setPhase("installing");
+	if (openDialog) openUpdateDialog();
 	let version;
 	try {
 		const res = await api.update();
 		version = str(res?.version) || latest;
 	} catch (err) {
-		progress.phase = "idle";
 		const message = t("updateFailed", updateError(err));
 		setStatus("error", message);
-		syncDialog();
+		setPhase("idle");
 		toast(message, "error");
 		return;
 	}
-	progress.phase = "restarting";
 	restarting = true;
+	setPhase("restarting");
 	try {
 		sessionStorage.setItem(UPDATED_STORAGE_KEY, version);
 	} catch {
@@ -334,8 +428,8 @@ async function install(latest) {
 	}
 	// Give up waiting: from now on an expired session shows the sign-in
 	// form again, and no "updated" notice is shown after a reload.
-	progress.phase = "timeout";
 	restarting = false;
+	setPhase("timeout");
 	try {
 		sessionStorage.removeItem(UPDATED_STORAGE_KEY);
 	} catch {
@@ -347,11 +441,11 @@ async function install(latest) {
 }
 
 /** Opens the update dialog. Does nothing while it is already open. */
-export function openUpdateDialog() {
+function openUpdateDialog() {
 	const open = document.querySelector("dialog.dialog-update[open]");
 	if (open) return open;
+	if (!updatable()) return null;
 	const { current, latest } = info;
-	if (!isNewer(latest, current) && progress.phase === "idle") return null;
 
 	// A live region that stays in the accessibility tree (it is only
 	// collapsed while empty), so that its first message is announced too.
@@ -363,7 +457,6 @@ export function openUpdateDialog() {
 	});
 	if (progress.phase === "idle") progress.status = null;
 	progress.statusEl = statusEl;
-	renderStatus();
 
 	const body = [
 		h("p", { class: "dialog-message" }, t("updateMessage", latest, current)),
@@ -436,5 +529,7 @@ export function openUpdateDialog() {
 	});
 	syncDialog = sync;
 	sync();
+	// Only now, as renderStatus skips elements that are not in the page.
+	renderStatus();
 	return dlg;
 }

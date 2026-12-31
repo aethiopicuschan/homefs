@@ -478,3 +478,25 @@ func releaseAPI(t *testing.T, status int, body string) (*httptest.Server, *atomi
 	t.Cleanup(srv.Close)
 	return srv, &n
 }
+
+// tagAPI serves a successful GitHub "latest release" response with a tag
+// that can be changed, and counts the requests.
+type tagAPI struct {
+	*httptest.Server
+	tag      atomic.Pointer[string]
+	requests atomic.Int64
+}
+
+func newTagAPI(t *testing.T, tag string) *tagAPI {
+	t.Helper()
+	a := &tagAPI{}
+	a.tag.Store(&tag)
+	a.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		a.requests.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]string{"tag_name": *a.tag.Load()})
+	}))
+	t.Cleanup(a.Close)
+	return a
+}
+
+func (a *tagAPI) set(tag string) { a.tag.Store(&tag) }

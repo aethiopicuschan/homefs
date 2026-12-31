@@ -128,8 +128,146 @@ func TestCheckerDisabled(t *testing.T) {
 				got, err := c.Latest(context.Background())
 				require.ErrorIs(t, err, update.ErrCheckDisabled)
 				assert.Empty(t, got)
+				got, err = c.Refresh(context.Background())
+				require.ErrorIs(t, err, update.ErrCheckDisabled)
+				assert.Empty(t, got)
 			}
 			assert.Zero(t, api.requests.Load())
+		})
+	}
+}
+
+func TestCheckerRefresh(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		// first is the status of a Latest call before the refresh
+		// (v1.4.0 on success); 0 means none.
+		first int
+		// second is the status of later responses (v2.0.0 on success).
+		second  int
+		advance time.Duration
+		// wantRefresh is the result of Refresh, which is returned again by
+		// a second Refresh right after it.
+		wantRefresh    string
+		wantRefreshErr string
+		// wantLatest is the result of Latest after the refresh.
+		wantLatest    string
+		wantLatestErr string
+		wantRequests  int64
+	}{
+		{
+			name: "nothing cached", second: http.StatusOK,
+			wantRefresh: "v2.0.0", wantLatest: "v2.0.0", wantRequests: 1,
+		},
+		{
+			name: "fresh cache is bypassed", first: http.StatusOK, second: http.StatusOK, advance: update.RefreshInterval,
+			wantRefresh: "v2.0.0", wantLatest: "v2.0.0", wantRequests: 2,
+		},
+		{
+			name: "cached failure is bypassed", first: http.StatusBadGateway, second: http.StatusOK, advance: update.RefreshInterval,
+			wantRefresh: "v2.0.0", wantLatest: "v2.0.0", wantRequests: 2,
+		},
+		{
+			name: "within a minute of the last lookup", first: http.StatusOK, second: http.StatusOK, advance: update.RefreshInterval - time.Second,
+			wantRefresh: "v1.4.0", wantLatest: "v1.4.0", wantRequests: 1,
+		},
+		{
+			name: "within a minute of a failed lookup", first: http.StatusBadGateway, second: http.StatusOK, advance: update.RefreshInterval - time.Second,
+			wantRefreshErr: "unexpected status 502", wantLatestErr: "unexpected status 502", wantRequests: 1,
+		},
+		{
+			name: "failure keeps the cached success", first: http.StatusOK, second: http.StatusBadGateway, advance: update.RefreshInterval,
+			wantRefreshErr: "unexpected status 502", wantLatest: "v1.4.0", wantRequests: 2,
+		},
+		{
+			name: "failure replaces an expired success", first: http.StatusOK, second: http.StatusBadGateway, advance: update.SuccessTTL,
+			wantRefreshErr: "unexpected status 502", wantLatestErr: "unexpected status 502", wantRequests: 2,
+		},
+		{
+			name: "failure with nothing cached", second: http.StatusBadGateway,
+			wantRefreshErr: "unexpected status 502", wantLatestErr: "unexpected status 502", wantRequests: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			api := newAPIServer(t, tt.first, releaseJSON("v1.4.0"))
+			clk := newClock()
+			c := update.NewChecker("v1.3.0", true,
+				update.WithLatestURL(api.URL),
+				update.WithCheckerClock(clk.Now),
+				update.WithCheckerLogger(discardLogger()),
+			)
+			if tt.first != 0 {
+				_, _ = c.Latest(context.Background())
+			}
+			api.set(tt.second, releaseJSON("v2.0.0"))
+			clk.Advance(tt.advance)
+			for range 2 {
+				got, err := c.Refresh(context.Background())
+				assertResult(t, tt.wantRefresh, tt.wantRefreshErr, got, err)
+			}
+			got, err := c.Latest(context.Background())
+			assertResult(t, tt.wantLatest, tt.wantLatestErr, got, err)
+			assert.Equal(t, tt.wantRequests, api.requests.Load())
+
+			// A minute later, Refresh asks again.
+			api.set(http.StatusOK, releaseJSON("v2.1.0"))
+			clk.Advance(update.RefreshInterval)
+			got, err = c.Refresh(context.Background())
+			assertResult(t, "v2.1.0", "", got, err)
+			assert.Equal(t, tt.wantRequests+1, api.requests.Load())
+		})
+	}
+}
+
+func TestCheckerRefreshSingleFlight(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		// latestFirst starts the shared fetch with Latest instead of
+		// Refresh.
+		latestFirst bool
+		callers     int
+	}{
+		{name: "refresh joins a running check", latestFirst: true, callers: 3},
+		{name: "refreshes share one lookup", callers: 3},
+		{name: "many refreshes", callers: 20},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			api := newAPIServer(t, http.StatusOK, releaseJSON("v1.4.0"))
+			gate := make(chan struct{})
+			api.setGate(gate)
+			c := update.NewChecker("v1.3.0", true,
+				update.WithLatestURL(api.URL),
+				update.WithCheckerClock(newClock().Now),
+			)
+			var wg sync.WaitGroup
+			results := make([]string, tt.callers+1)
+			wg.Go(func() {
+				if tt.latestFirst {
+					results[0], _ = c.Latest(context.Background())
+				} else {
+					results[0], _ = c.Refresh(context.Background())
+				}
+			})
+			require.Eventually(t, func() bool { return api.requests.Load() == 1 }, 5*time.Second, 5*time.Millisecond)
+			for i := range tt.callers {
+				wg.Go(func() {
+					results[i+1], _ = c.Refresh(context.Background())
+				})
+			}
+			// Give the other callers time to join the running fetch.
+			time.Sleep(50 * time.Millisecond)
+			close(gate)
+			wg.Wait()
+			assert.Equal(t, int64(1), api.requests.Load())
+			for _, r := range results {
+				assert.Equal(t, "v1.4.0", r)
+			}
 		})
 	}
 }

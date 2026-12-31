@@ -88,7 +88,7 @@ The web UI shows when a new release is available, but a container cannot update 
   Failed logins are limited to 5 per 15 minutes per client address and per (user name, client address) pair, so an attacker cannot lock a user out from another address.
 - Uploads are written to hidden `.homefs-tmp-*` files and moved into place when complete. Leftovers from a crash that are older than 24 hours are removed at startup and then daily.
 - Single static binary with no runtime dependencies. The web UI is embedded.
-- The licenses of the software compiled into HomeFS (HomeFS itself, the Go standard library and the Go modules it uses) can be read in the web UI: the info button next to the version in the header, or the "Licenses" link below the login form, opens the list with the full license texts. The web UI itself uses no third-party code.
+- The licenses of the software compiled into HomeFS (HomeFS itself, the Go standard library and the Go modules it uses) can be read in the web UI: the "Licenses" badge in the header, or the "Licenses" link below the login form, opens the list with the full license texts. The web UI itself uses no third-party code.
 - Files are stored as ordinary files below `data_dir`, so normal tools can back them up and inspect them. HomeFS does not encrypt them itself; see [Encrypting stored files](#encrypting-stored-files) for encryption by the operating system.
 
 ## Quick start
@@ -457,18 +457,18 @@ To update from the command line instead, run `sudo homefs update` and then `sudo
 
 ## Updating
 
-When someone is signed in to the web UI, HomeFS asks GitHub for the latest release (`https://api.github.com/repos/aethiopicuschan/homefs/releases/latest`, which excludes prereleases) and shows a notice next to the version in the header if it is newer than the running one. Nothing is fetched at startup; the answer is cached for 6 hours (failed checks for 15 minutes). The request tells GitHub your IP address and, in the `User-Agent`, the HomeFS version. Set `check_updates = false` to turn the check off; HomeFS then makes no outbound requests at all.
+When someone is signed in to the web UI, HomeFS asks GitHub for the latest release (`https://api.github.com/repos/aethiopicuschan/homefs/releases/latest`, which excludes prereleases) and highlights the version badge in the header if it is newer than the running one; clicking the highlighted badge updates (see below) or explains how to. Nothing is fetched at startup; the answer is cached for 6 hours (failed checks for 15 minutes). To check right away, click the version badge while it is not highlighted: HomeFS then asks GitHub again regardless of the cache (at most once a minute for the whole server; a click within that minute shows the last answer) and tells you whether you are up to date. The request tells GitHub your IP address and, in the `User-Agent`, the HomeFS version. Set `check_updates = false` to turn the check off; HomeFS then makes no outbound requests at all.
 
 ### From the web UI (admins)
 
-Users with `admin = true` (`homefs user add -admin`, and the user created by `homefs init`) also get an "Update now" button. HomeFS then downloads `homefs_<version>_linux_<arch>.tar.gz` and `checksums.txt` of the release from GitHub, refuses the archive unless its SHA-256 matches `checksums.txt`, checks that the new binary reports the expected version, and atomically replaces the executable, keeping its permissions and owner. **Sessions are kept in memory, so everybody is signed out by the restart.** Only a strictly newer release is installed, and only one update runs at a time. `admin` is independent of `read_only`.
+Users with `admin = true` (`homefs user add -admin`, and the user created by `homefs init`) can update from the web UI: clicking the highlighted version badge (or the "Update now" button of the update dialog) asks for confirmation and starts the update. HomeFS then downloads `homefs_<version>_linux_<arch>.tar.gz` and `checksums.txt` of the release from GitHub, refuses the archive unless its SHA-256 matches `checksums.txt`, checks that the new binary reports the expected version, and atomically replaces the executable, keeping its permissions and owner. **Sessions are kept in memory, so everybody is signed out by the restart.** Only a strictly newer release is installed, and only one update runs at a time. `admin` is independent of `read_only`.
 
 Who installs the update depends on how HomeFS runs:
 
 - **With the [systemd](#systemd) units** (`HOMEFS_UPDATE_REQUEST` is set), the server only asks the root-run `homefs-update.service` to install the latest release and restart it; the binary stays read-only for the server.
 - **Otherwise**, HomeFS replaces its own executable, shuts down gracefully and starts the new binary in the same process (same PID, so supervisors keep tracking it). This needs the user running HomeFS to be able to write to the directory of its executable (symlinks are resolved), for example when you run your own build from your home directory. Keep in mind that anybody who takes over the HomeFS process could then replace the binary too.
 
-The button is only offered when all of these hold; otherwise the web UI explains how to update by hand, and the reason is logged at startup if there are admins:
+Updating from the web UI is only offered when all of these hold; otherwise the web UI explains how to update by hand, and the reason is logged at startup if there are admins:
 
 - HomeFS runs on Linux from a published release binary (or `go install ...@vX.Y.Z`), not a development build (`homefs version` prints `dev`).
 - `check_updates` is not `false`, and the environment variable `HOMEFS_DISABLE_SELF_UPDATE` is not set to a true value (the Docker image sets it).
@@ -476,7 +476,7 @@ The button is only offered when all of these hold; otherwise the web UI explains
 
 ### From the command line
 
-`homefs update` does the same as the button, without a configuration file: it looks up the latest release, and if it is newer than the running binary, downloads and verifies it and replaces the binary. Run it as the owner of the binary, then restart HomeFS:
+`homefs update` does the same as the web UI, without a configuration file: it looks up the latest release, and if it is newer than the running binary, downloads and verifies it and replaces the binary. Run it as the owner of the binary, then restart HomeFS:
 
 ```sh
 sudo homefs update -check     # only show the running and the latest version
