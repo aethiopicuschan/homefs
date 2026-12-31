@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/aethiopicuschan/homefs/internal/cli"
+	"github.com/aethiopicuschan/homefs/internal/server"
 	"github.com/aethiopicuschan/homefs/internal/update"
 )
 
@@ -491,6 +493,15 @@ func TestServeErrors(t *testing.T) {
 			wantStderr: "open data directory of user alice",
 		},
 		{
+			// Port 1 refuses connections; the password stays out of the error.
+			name: "redis unreachable",
+			setup: func(t *testing.T, dir string) ([]string, map[string]string) {
+				p := writeFile(t, dir, "c.toml", validConfig(filepath.Join(dir, "data"), "[redis]\nurl = \"redis://:secret-pw@127.0.0.1:1\"\n"))
+				return []string{"serve", "-config", p}, nil
+			},
+			wantStderr: "redis: connect to redis://:xxxxx@127.0.0.1:1:",
+		},
+		{
 			name: "bad listen address",
 			setup: func(t *testing.T, dir string) ([]string, map[string]string) {
 				p := writeFile(t, dir, "c.toml", validConfig(filepath.Join(dir, "data"), ""))
@@ -521,6 +532,7 @@ func TestServeErrors(t *testing.T) {
 			})
 			assert.Equal(t, 1, code)
 			assert.Contains(t, stderr.String(), tt.wantStderr)
+			assert.NotContains(t, stderr.String(), "secret-pw")
 		})
 	}
 }
@@ -958,6 +970,83 @@ func TestExecSelf(t *testing.T) {
 			}
 			err := cli.ExecSelf(filepath.Join(t.TempDir(), "homefs"))
 			require.ErrorIs(t, err, errors.ErrUnsupported)
+		})
+	}
+}
+
+// TestServeRedis needs a Redis server: set HOMEFS_TEST_REDIS_URL (e.g.
+// redis://localhost:6379/15). Keys expire within the session TTL of a
+// minute.
+func TestServeRedis(t *testing.T) {
+	t.Parallel()
+	redisURL := os.Getenv("HOMEFS_TEST_REDIS_URL")
+	if redisURL == "" {
+		t.Skip("HOMEFS_TEST_REDIS_URL is not set")
+	}
+	tests := []struct {
+		name string
+		// second starts the server that checks the session, given the
+		// server that issued it; it may stop the first one.
+		second func(t *testing.T, args []string, stopFirst func() (int, string)) net.Addr
+	}{
+		{
+			name: "sessions survive a restart",
+			second: func(t *testing.T, args []string, stopFirst func() (int, string)) net.Addr {
+				code, logs := stopFirst()
+				require.Equal(t, 0, code, logs)
+				assert.Contains(t, logs, "keeping sessions in redis")
+				addr, stop := startServe(t, args, nil)
+				t.Cleanup(func() { stop() })
+				return addr
+			},
+		},
+		{
+			name: "servers share sessions",
+			second: func(t *testing.T, args []string, _ func() (int, string)) net.Addr {
+				addr, stop := startServe(t, args, nil)
+				t.Cleanup(func() { stop() })
+				return addr
+			},
+		},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			extra := "session_ttl = \"1m\"\n[redis]\nurl = \"" + redisURL + "\"\nkey_prefix = \"homefs-test-serve-" + strconv.Itoa(i) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36) + ":\"\n"
+			p := writeFile(t, dir, "config.toml", validConfig(filepath.Join(dir, "data"), extra))
+			args := []string{"serve", "-config", p}
+			addr, stop := startServe(t, args, nil)
+			stopped := false
+			stopFirst := func() (int, string) { stopped = true; return stop() }
+			t.Cleanup(func() {
+				if !stopped {
+					stop()
+				}
+			})
+
+			hc := &http.Client{Timeout: 5 * time.Second}
+			req, err := http.NewRequest(http.MethodPost, "http://"+addr.String()+"/api/login", strings.NewReader(`{"username":"alice","password":"`+testPassword+`"}`))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(server.CSRFHeader, "1")
+			resp, err := hc.Do(req)
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			require.Equal(t, http.StatusNoContent, resp.StatusCode)
+			cookies := resp.Cookies()
+			require.NotEmpty(t, cookies)
+
+			other := tt.second(t, args, stopFirst)
+			req, err = http.NewRequest(http.MethodGet, "http://"+other.String()+"/api/me", nil)
+			require.NoError(t, err)
+			for _, c := range cookies {
+				req.AddCookie(c)
+			}
+			resp, err = hc.Do(req)
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
 		})
 	}
 }

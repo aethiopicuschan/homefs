@@ -219,10 +219,13 @@ const messages = {
 		updateCheckFailed: "Could not check for the latest version",
 		updateConfirmMessage:
 			"The server restarts after the update. Everyone, including you, is signed out, and uploads and downloads in progress are interrupted.",
+		updateConfirmMessageKept:
+			"The server restarts after the update. Uploads and downloads in progress are interrupted. Nobody is signed out.",
 		updateConfirmTitle: "Update to {0}?",
 		updateConflict:
 			"There is no newer version to install, or an update is already in progress",
 		updateDone: "HomeFS was updated to {0}. Please log in again.",
+		updateDoneKept: "HomeFS was updated to {0}.",
 		updateFailed: "Could not update: {0}",
 		updateInstalling: "Downloading and installing {0}… This can take a minute.",
 		updateManual:
@@ -235,6 +238,8 @@ const messages = {
 			"Updating to {0}. Waiting for the server to restart… This can take a few minutes.",
 		updateRestartNote:
 			"Updating installs the new version and restarts the server. Everyone, including you, will be signed out and must log in again.",
+		updateRestartNoteKept:
+			"Updating installs the new version and restarts the server. Sessions are kept, so nobody has to log in again.",
 		updateTimeout:
 			'The server did not come back within 5 minutes. Reload the page to check whether the update finished. If the server uses the bundled systemd units, run "journalctl -u homefs-update" on it to see the log of the update.',
 		updateTitle: "Update available",
@@ -485,10 +490,13 @@ const messages = {
 		updateCheckFailed: "最新バージョンを確認できませんでした",
 		updateConfirmMessage:
 			"更新後にサーバーが再起動します。あなたを含む全員がログアウトされ、実行中のアップロードとダウンロードは中断されます。",
+		updateConfirmMessageKept:
+			"更新後にサーバーが再起動します。実行中のアップロードとダウンロードは中断されますが、ログアウトはされません。",
 		updateConfirmTitle: "{0} に更新しますか?",
 		updateConflict:
 			"インストールできる新しいバージョンがないか、既に更新中です",
 		updateDone: "HomeFS を {0} に更新しました。もう一度ログインしてください。",
+		updateDoneKept: "HomeFS を {0} に更新しました。",
 		updateFailed: "更新できませんでした: {0}",
 		updateInstalling:
 			"{0} をダウンロードしてインストールしています… 1 分ほどかかることがあります。",
@@ -503,6 +511,8 @@ const messages = {
 			"{0} に更新しています。サーバーの再起動を待っています… 数分かかることがあります。",
 		updateRestartNote:
 			"更新すると新しいバージョンをインストールしてサーバーを再起動します。あなたを含む全員がログアウトされ、もう一度ログインが必要になります。",
+		updateRestartNoteKept:
+			"更新すると新しいバージョンをインストールしてサーバーを再起動します。セッションは保持されるため、ログインし直す必要はありません。",
 		updateTimeout:
 			"5 分以内にサーバーが応答しませんでした。ページを再読み込みして、更新が完了したか確認してください。同梱の systemd ユニットを使っている場合は、サーバー上で「journalctl -u homefs-update」を実行するとログを確認できます。",
 		updateTitle: "アップデートがあります",

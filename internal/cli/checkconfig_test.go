@@ -31,6 +31,17 @@ func TestCheckConfig(t *testing.T) {
 				"Configuration OK: ", "listen:          127.0.0.1:0", "data_dir:        " + filepath.FromSlash("/srv/data"),
 				"max_upload_size: 1048576 bytes", "session_ttl:     168h0m0s", "trust_proxy:     true", "check_updates:   true", "tls:             disabled",
 				"users:           2", "- alice (read-write, home: alice)\n", "- guest (read-only, home: guest)\n",
+				"redis:           disabled (sessions are kept in memory)",
+			},
+		},
+		{
+			name:     "redis",
+			content:  validConfig("/srv/data", "[redis]\nurl = \"redis://homefs:secret-pw@127.0.0.1:1/3\"\n"),
+			args:     func(dir string) []string { return []string{"-config", filepath.Join(dir, "config.toml")} },
+			vars:     func(string) map[string]string { return nil },
+			wantCode: 0,
+			wantStdout: []string{
+				"redis:           redis://homefs:xxxxx@127.0.0.1:1/3 (key_prefix: homefs:)",
 			},
 		},
 		{

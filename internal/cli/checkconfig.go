@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
 
@@ -51,6 +52,12 @@ func (a *app) checkConfig(args []string) int {
 		fmt.Fprintf(w, "  public:          no listener (url: %s)\n", cfg.Public.BaseURL())
 	default:
 		fmt.Fprintf(w, "  public:          disabled (share links work on listen only)\n")
+	}
+	if cfg.Redis.Enabled() {
+		// The connection is not checked here: serve does that at startup.
+		fmt.Fprintf(w, "  redis:           %s (key_prefix: %s)\n", cfg.Redis.RedactedURL(), cmp.Or(cfg.Redis.KeyPrefix, config.DefaultRedisKeyPrefix))
+	} else {
+		fmt.Fprintf(w, "  redis:           disabled (sessions are kept in memory)\n")
 	}
 	fmt.Fprintf(w, "  shares:          %s\n", filepath.Join(cfg.DataDir, share.FileName))
 	fmt.Fprintf(w, "  users:           %d\n", len(cfg.Users))

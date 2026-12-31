@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -170,7 +171,10 @@ func (s *Server) handleRevokeShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Forget the unlocks of the share; they are useless now anyway.
-	s.grants.DeleteUser(req.ID)
+	if err := s.grants.DeleteSubject(context.WithoutCancel(r.Context()), req.ID); err != nil {
+		// They expire within ShareGrantTTL, and the share is gone.
+		s.logger.WarnContext(r.Context(), "state store unavailable", "error", err)
+	}
 	s.logger.InfoContext(r.Context(), "share revoked", "user", user.Name, "home", user.HomeDir())
 	w.WriteHeader(http.StatusNoContent)
 }

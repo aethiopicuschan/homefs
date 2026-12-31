@@ -47,11 +47,13 @@ const (
 
 // Server is the HomeFS http.Handler.
 type Server struct {
-	cfg         *config.Config
-	homes       map[string]*storage.Storage
-	sessions    *auth.Sessions
-	ipLimiter   *auth.Limiter
-	pairLimiter *auth.Limiter
+	cfg   *config.Config
+	homes map[string]*storage.Storage
+	// state creates the stores below (in memory unless WithState).
+	state       auth.StateStore
+	sessions    auth.SessionStore
+	ipLimiter   auth.FailureLimiter
+	pairLimiter auth.FailureLimiter
 	dummyCost   int
 	logger      *slog.Logger
 	now         func() time.Time
@@ -70,11 +72,11 @@ type Server struct {
 	shares *share.Store
 	// grants maps the tokens of unlocked password-protected shares to the
 	// share ID.
-	grants *auth.Sessions
+	grants auth.SessionStore
 	// unlockIPLimiter and unlockShareLimiter count failed share unlocks per
 	// client IP and per share ID.
-	unlockIPLimiter    *auth.Limiter
-	unlockShareLimiter *auth.Limiter
+	unlockIPLimiter    auth.FailureLimiter
+	unlockShareLimiter auth.FailureLimiter
 	// resumeKey signs the resume tokens of downloads.
 	resumeKey []byte
 	// shareCost is the bcrypt cost of share passwords.
@@ -153,6 +155,28 @@ func WithShares(st *share.Store) Option {
 	}
 }
 
+// WithState keeps sessions, unlocked shares and the failed login and unlock
+// counters in st (e.g. Redis), instead of the memory of the process.
+// Requests that need st fail with 503 while it cannot be reached.
+func WithState(st auth.StateStore) Option {
+	return func(s *Server) {
+		if st != nil {
+			s.state = st
+		}
+	}
+}
+
+// WithResumeKey sets the key that signs the resume tokens of share
+// downloads (at least 32 bytes). Servers with the same key accept each
+// other's tokens, also after a restart. The default is a random key.
+func WithResumeKey(key []byte) Option {
+	return func(s *Server) {
+		if len(key) >= 32 {
+			s.resumeKey = key
+		}
+	}
+}
+
 // New returns a handler serving the API and the web UI, authenticating
 // against the users in cfg. homes maps the home directory name of each user
 // (config.User.HomeDir) to the storage holding that user's files; users that
@@ -167,13 +191,14 @@ func New(cfg *config.Config, homes map[string]*storage.Storage, opts ...Option) 
 		now:     time.Now,
 		version: "dev",
 		static:  web.FS(),
+		state:   auth.MemoryState{},
 	}
 	for _, opt := range opts {
 		opt(s)
 	}
-	s.sessions = auth.NewSessions(cfg.SessionTTL.Duration, s.now)
-	s.ipLimiter = auth.NewLimiter(LoginMaxFailures, LoginWindow, s.now)
-	s.pairLimiter = auth.NewLimiter(LoginMaxFailures, LoginWindow, s.now)
+	s.sessions = s.state.Sessions("session", cfg.SessionTTL.Duration, s.now)
+	s.ipLimiter = s.state.Limiter("login-ip", LoginMaxFailures, LoginWindow, s.now)
+	s.pairLimiter = s.state.Limiter("login-user", LoginMaxFailures, LoginWindow, s.now)
 	// Unknown users are checked against a dummy hash with the highest cost
 	// among the configured users, so that they take as long as known ones.
 	s.dummyCost = bcrypt.DefaultCost

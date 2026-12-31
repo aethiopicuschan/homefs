@@ -20,6 +20,8 @@ import { copyText, h, icon, sleep } from "./util.js";
 const RELEASES_URL = "https://github.com/aethiopicuschan/homefs/releases/tag/";
 const DOCKER_PULL = "docker pull aethiopicuschan/homefs:latest";
 const UPDATED_STORAGE_KEY = "homefs.updatedTo";
+// Set together with UPDATED_STORAGE_KEY when sessions survive the restart.
+const KEPT_SESSION_STORAGE_KEY = "homefs.updatedKeptSession";
 const POLL_INTERVAL = 2000;
 // The bundled systemd units install the update in a separate helper that
 // downloads the release before it restarts the server, so allow for a slow
@@ -93,7 +95,7 @@ export const isNewer = (latest, current) =>
 const str = (v) => (typeof v === "string" ? v : "");
 
 const els = {};
-let user = null; // {admin, selfUpdate, selfUpdateUnavailable}
+let user = null; // {admin, selfUpdate, selfUpdateUnavailable, sessionsPersist}
 let info = { current: "", latest: "" };
 let seq = 0;
 let checking = false;
@@ -187,6 +189,8 @@ export async function refreshVersion(me) {
 		admin: Boolean(me?.admin),
 		selfUpdate: Boolean(me?.selfUpdate),
 		selfUpdateUnavailable: str(me?.selfUpdateUnavailable),
+		// Sessions are kept in Redis: a restart signs nobody out.
+		sessionsPersist: Boolean(me?.sessionsPersist),
 	};
 	const mine = ++seq;
 	let res;
@@ -250,13 +254,17 @@ async function checkNow() {
 /** Shows a notice after the page reloaded because of an update. */
 export function announceUpdate() {
 	let version = "";
+	let kept = false;
 	try {
 		version = sessionStorage.getItem(UPDATED_STORAGE_KEY) || "";
+		kept = sessionStorage.getItem(KEPT_SESSION_STORAGE_KEY) === "1";
 		sessionStorage.removeItem(UPDATED_STORAGE_KEY);
+		sessionStorage.removeItem(KEPT_SESSION_STORAGE_KEY);
 	} catch {
 		return;
 	}
-	if (isRelease(version)) toast(t("updateDone", version), "success", 10000);
+	if (isRelease(version))
+		toast(t(kept ? "updateDoneKept" : "updateDone", version), "success", 10000);
 }
 
 function releaseLink(tag) {
@@ -394,7 +402,11 @@ async function install(latest, { openDialog = false } = {}) {
 	if (progress.phase !== "idle") return;
 	const ok = await confirmDialog({
 		title: t("updateConfirmTitle", latest),
-		message: t("updateConfirmMessage"),
+		message: t(
+			user?.sessionsPersist
+				? "updateConfirmMessageKept"
+				: "updateConfirmMessage",
+		),
 		confirmLabel: t("updateNow"),
 		danger: true,
 	});
@@ -417,6 +429,8 @@ async function install(latest, { openDialog = false } = {}) {
 	setPhase("restarting");
 	try {
 		sessionStorage.setItem(UPDATED_STORAGE_KEY, version);
+		if (user?.sessionsPersist)
+			sessionStorage.setItem(KEPT_SESSION_STORAGE_KEY, "1");
 	} catch {
 		// Only the notice after the reload is lost.
 	}
@@ -432,6 +446,7 @@ async function install(latest, { openDialog = false } = {}) {
 	setPhase("timeout");
 	try {
 		sessionStorage.removeItem(UPDATED_STORAGE_KEY);
+		sessionStorage.removeItem(KEPT_SESSION_STORAGE_KEY);
 	} catch {
 		// Nothing to clean up.
 	}
@@ -503,7 +518,13 @@ function openUpdateDialog() {
 
 	if (user?.admin && (user.selfUpdate || progress.phase !== "idle")) {
 		body.push(
-			h("p", { class: "update-note" }, t("updateRestartNote")),
+			h(
+				"p",
+				{ class: "update-note" },
+				t(
+					user?.sessionsPersist ? "updateRestartNoteKept" : "updateRestartNote",
+				),
+			),
 			statusEl,
 		);
 		updateBtn = h(
