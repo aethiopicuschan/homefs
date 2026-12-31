@@ -14,7 +14,8 @@ import { t } from "./i18n.js";
 import { confirmDialog, showDialog, toast } from "./ui.js";
 import { h, icon, sleep } from "./util.js";
 
-const RELEASES_URL = "https://github.com/aethiopicuschan/homefs/releases/tag/";
+const REPOSITORY_URL = "https://github.com/aethiopicuschan/homefs";
+const RELEASES_URL = `${REPOSITORY_URL}/releases/tag/`;
 const DOCKER_PULL = "docker pull aethiopicuschan/homefs:latest";
 const UPDATED_STORAGE_KEY = "homefs.updatedTo";
 const POLL_INTERVAL = 2000;
@@ -99,8 +100,28 @@ let restarting = false;
  * Wires the version label and the update notice; call once at start-up
  * with the elements of the top bar.
  */
-export function setupUpdates({ versionEl, noticeEl }) {
-	els.version = versionEl;
+export function setupUpdates({ brandEl, noticeEl }) {
+	// Built here because the markup must not name external URLs (see
+	// web/embed_test.go). The version opens the repository of HomeFS.
+	els.version = h("span");
+	els.versionLink = h(
+		"a",
+		{
+			class: "brand-version",
+			href: REPOSITORY_URL,
+			target: "_blank",
+			rel: "noopener noreferrer",
+			title: t("sourceRepository"),
+			hidden: true,
+		},
+		els.version,
+		h(
+			"span",
+			{ class: "visually-hidden" },
+			`, ${t("sourceRepository")} ${t("opensInNewTab")}`,
+		),
+	);
+	brandEl.append(els.versionLink);
 	els.notice = noticeEl;
 	els.notice.addEventListener("click", openUpdateDialog);
 }
@@ -132,7 +153,7 @@ export async function refreshVersion(me) {
 	if (mine !== seq) return;
 	info = { current: str(res?.current), latest: str(res?.latest) };
 	els.version.textContent = info.current;
-	els.version.hidden = info.current === "";
+	els.versionLink.hidden = info.current === "";
 	const newer = isNewer(info.latest, info.current);
 	els.notice.hidden = !newer;
 	if (newer) {

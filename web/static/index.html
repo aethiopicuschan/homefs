@@ -94,16 +94,18 @@
 
         <div id="main-view" class="app" hidden>
             <header class="topbar">
-                <a
-                    id="brand-link"
-                    class="brand"
-                    href="#/"
-                    data-i18n-label="home"
-                >
-                    <img src="favicon.svg" alt="" width="30" height="30" />
-                    <span class="brand-name">HomeFS</span>
-                    <span id="app-version" class="brand-version" hidden></span>
-                </a>
+                <div id="brand-group" class="brand-group">
+                    <a
+                        id="brand-link"
+                        class="brand"
+                        href="#/"
+                        data-i18n-label="home"
+                    >
+                        <img src="favicon.svg" alt="" width="30" height="30" />
+                        <span class="brand-name">HomeFS</span>
+                    </a>
+                    <!-- The version link is added by update.js. -->
+                </div>
                 <button
                     id="licenses-btn"
                     class="icon-btn small brand-info"

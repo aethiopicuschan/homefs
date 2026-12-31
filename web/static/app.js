@@ -90,7 +90,7 @@ function cacheElements() {
 		loginLicensesBtn: "login-licenses-btn",
 		mainView: "main-view",
 		brandLink: "brand-link",
-		appVersion: "app-version",
+		brandGroup: "brand-group",
 		updateBtn: "update-btn",
 		licensesBtn: "licenses-btn",
 		breadcrumbs: "breadcrumbs",
@@ -2033,7 +2033,7 @@ function bindEvents() {
 	el.loginForm.addEventListener("submit", handleLogin);
 	el.logoutBtn.addEventListener("click", handleLogout);
 	el.licensesBtn.addEventListener("click", openLicensesDialog);
-	setupUpdates({ versionEl: el.appVersion, noticeEl: el.updateBtn });
+	setupUpdates({ brandEl: el.brandGroup, noticeEl: el.updateBtn });
 	el.loginLicensesBtn.addEventListener("click", openLicensesDialog);
 	// Go through go() like the breadcrumbs: when the hash already is "#/",
 	// following the link fires no hashchange and would not clear a search.

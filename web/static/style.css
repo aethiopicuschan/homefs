@@ -422,6 +422,13 @@ input[type="checkbox"] {
 	flex: none;
 }
 
+.brand-group {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.55rem;
+	flex: none;
+}
+
 .brand-version {
 	align-self: center;
 	padding: 0.05rem 0.4rem;
@@ -433,6 +440,7 @@ input[type="checkbox"] {
 	font-variant-numeric: tabular-nums;
 	line-height: 1.4;
 	white-space: nowrap;
+	text-decoration: none;
 }
 
 .brand-info {
