@@ -66,7 +66,7 @@ func TestLogin(t *testing.T) {
 			}
 			require.NotNil(t, cookie)
 			assert.True(t, cookie.HttpOnly)
-			assert.Equal(t, http.SameSiteStrictMode, cookie.SameSite)
+			assert.Equal(t, http.SameSiteLaxMode, cookie.SameSite)
 			assert.Equal(t, "/", cookie.Path)
 			assert.Equal(t, int(time.Hour.Seconds()), cookie.MaxAge)
 			assert.False(t, cookie.Secure)
@@ -140,6 +140,7 @@ func TestSecureCookie(t *testing.T) {
 			cookie = sessionCookie(out)
 			require.NotNil(t, cookie)
 			assert.Equal(t, tt.want, cookie.Secure)
+			assert.Equal(t, http.SameSiteLaxMode, cookie.SameSite)
 		})
 	}
 }

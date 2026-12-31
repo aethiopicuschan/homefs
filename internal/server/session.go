@@ -113,7 +113,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   int(s.sessions.TTL().Seconds()),
 		HttpOnly: true,
 		Secure:   s.isSecure(r),
-		SameSite: http.SameSiteStrictMode,
+		// Lax rather than Strict: an installed PWA on Android opens links
+		// with target=_blank through an intent, which Chrome treats as a
+		// cross-site navigation, so a Strict cookie would be missing when a
+		// file is opened in a new tab. Lax only adds the cookie to top-level
+		// GET navigations; every mutating request still needs CSRFHeader.
+		SameSite: http.SameSiteLaxMode,
 	})
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -134,7 +139,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   -1,
 		HttpOnly: true,
 		Secure:   s.isSecure(r),
-		SameSite: http.SameSiteStrictMode,
+		SameSite: http.SameSiteLaxMode,
 	})
 	w.WriteHeader(http.StatusNoContent)
 }
