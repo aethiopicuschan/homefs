@@ -59,6 +59,9 @@ type meResponse struct {
 	PublicURL string `json:"publicURL"`
 	// PublicEnabled reports whether the public listener is configured.
 	PublicEnabled bool `json:"publicEnabled"`
+	// SessionsPersist reports whether sessions survive a restart (they are
+	// kept in Redis), so that the UI does not warn about being signed out.
+	SessionsPersist bool `json:"sessionsPersist"`
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -67,17 +70,22 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := s.clientIP(r)
+	// Releases must happen even if the client goes away meanwhile.
+	ctx := context.WithoutCancel(r.Context())
 	// Reserve the attempts before running bcrypt, so that concurrent
 	// requests cannot all pass the limiter before any failure is recorded.
-	if !s.ipLimiter.Reserve(ip) {
-		s.tooManyLogins(w, s.ipLimiter.RetryAfter(ip))
+	if ok, err := s.ipLimiter.Reserve(ctx, ip); err != nil {
+		s.stateUnavailable(w, r, err)
+		return
+	} else if !ok {
+		s.tooManyLogins(w, r, s.ipLimiter, ip)
 		return
 	}
 	if len(req.Username) > config.MaxUserNameLength {
 		// No configured user can have this name. Reject it before it is
 		// used as a limiter key or logged.
 		auth.DummyCheckCost(req.Password, s.dummyCost)
-		s.ipLimiter.Release(ip, true)
+		s.release(ctx, s.ipLimiter, ip, true)
 		s.logger.WarnContext(r.Context(), "login failed", "user_length", len(req.Username), "remote", ip)
 		writeError(w, http.StatusUnauthorized, "invalid username or password")
 		return
@@ -85,9 +93,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// Failures are counted per (user, client) pair rather than per user, so
 	// that nobody can lock a user out from another address.
 	pair := req.Username + "\x00" + ip
-	if !s.pairLimiter.Reserve(pair) {
-		s.ipLimiter.Release(ip, false)
-		s.tooManyLogins(w, s.pairLimiter.RetryAfter(pair))
+	if ok, err := s.pairLimiter.Reserve(ctx, pair); err != nil || !ok {
+		s.release(ctx, s.ipLimiter, ip, false)
+		if err != nil {
+			s.stateUnavailable(w, r, err)
+		} else {
+			s.tooManyLogins(w, r, s.pairLimiter, pair)
+		}
 		return
 	}
 	user, ok := s.cfg.User(req.Username)
@@ -98,17 +110,19 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		// enumeration.
 		auth.DummyCheckCost(req.Password, s.dummyCost)
 	}
-	s.ipLimiter.Release(ip, !ok)
-	s.pairLimiter.Release(pair, !ok)
+	s.release(ctx, s.ipLimiter, ip, !ok)
+	s.release(ctx, s.pairLimiter, pair, !ok)
 	if !ok {
 		s.logger.WarnContext(r.Context(), "login failed", "user", req.Username, "remote", ip)
 		writeError(w, http.StatusUnauthorized, "invalid username or password")
 		return
 	}
-	s.pairLimiter.Reset(pair)
-	token, err := s.sessions.Create(user.Name)
+	if err := s.pairLimiter.Reset(ctx, pair); err != nil {
+		s.logger.WarnContext(r.Context(), "resetting the failed logins failed", "error", err)
+	}
+	token, err := s.sessions.Create(ctx, user.Name)
 	if err != nil {
-		s.fail(w, r, err)
+		s.stateUnavailable(w, r, err)
 		return
 	}
 	s.logger.InfoContext(r.Context(), "login", "user", user.Name, "remote", ip)
@@ -129,14 +143,51 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) tooManyLogins(w http.ResponseWriter, retry time.Duration) {
-	w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retry.Seconds())))))
+func (s *Server) tooManyLogins(w http.ResponseWriter, r *http.Request, l auth.FailureLimiter, key string) {
+	setRetryAfter(w, s.retryAfter(r, l, key))
 	writeError(w, http.StatusTooManyRequests, "too many failed login attempts, try again later")
+}
+
+// retryAfter returns how long until key is allowed by l again, or a minute
+// if the state store cannot tell.
+func (s *Server) retryAfter(r *http.Request, l auth.FailureLimiter, key string) time.Duration {
+	d, err := l.RetryAfter(r.Context(), key)
+	if err != nil {
+		s.logger.WarnContext(r.Context(), "state store unavailable", "error", err)
+		return time.Minute
+	}
+	return d
+}
+
+// setRetryAfter sets the Retry-After header to d, rounded up to a second.
+func setRetryAfter(w http.ResponseWriter, d time.Duration) {
+	w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(d.Seconds())))))
+}
+
+// release ends an attempt reserved with l.Reserve. A failure is logged: the
+// reservation expires on its own.
+func (s *Server) release(ctx context.Context, l auth.FailureLimiter, key string, failed bool) {
+	if err := l.Release(ctx, key, failed); err != nil {
+		s.logger.ErrorContext(ctx, "state store unavailable", "error", err)
+	}
+}
+
+// stateUnavailable answers 503 when the state store (Redis) cannot be
+// reached. Access is denied rather than granted without it.
+func (s *Server) stateUnavailable(w http.ResponseWriter, r *http.Request, err error) {
+	s.logger.ErrorContext(r.Context(), "state store unavailable", "error", err)
+	w.Header().Set("Retry-After", "5")
+	writeError(w, http.StatusServiceUnavailable, "session store unavailable, try again later")
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(SessionCookie); err == nil {
-		s.sessions.Delete(c.Value)
+		// Keep the cookie if the session could not be removed, so that
+		// signing out can be retried.
+		if err := s.sessions.Delete(context.WithoutCancel(r.Context()), c.Value); err != nil {
+			s.stateUnavailable(w, r, err)
+			return
+		}
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookie,
@@ -170,6 +221,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		MaxUploadSize:         s.cfg.MaxUploadSize,
 		PublicURL:             s.cfg.Public.BaseURL(),
 		PublicEnabled:         s.cfg.Public.Enabled(),
+		SessionsPersist:       s.sessionsPersist(),
 	})
 }
 
@@ -183,14 +235,21 @@ func (s *Server) authed(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "not logged in")
 			return
 		}
-		name, ok := s.sessions.Lookup(c.Value)
+		name, ok, err := s.sessions.Lookup(r.Context(), c.Value)
+		if err != nil {
+			s.stateUnavailable(w, r, err)
+			return
+		}
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "session expired")
 			return
 		}
 		user, ok := s.cfg.User(name)
 		if !ok {
-			s.sessions.Delete(c.Value)
+			// The user was removed from the configuration.
+			if err := s.sessions.Delete(r.Context(), c.Value); err != nil {
+				s.logger.WarnContext(r.Context(), "state store unavailable", "error", err)
+			}
 			writeError(w, http.StatusUnauthorized, "session expired")
 			return
 		}
@@ -266,4 +325,10 @@ func (s *Server) isSecure(r *http.Request) bool {
 		return true
 	}
 	return s.trustProxy(r) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+}
+
+// sessionsPersist reports whether sessions are kept outside of the process.
+func (s *Server) sessionsPersist() bool {
+	_, inMemory := s.state.(auth.MemoryState)
+	return !inMemory
 }

@@ -109,6 +109,68 @@ func validatePublicURL(raw string) error {
 	return nil
 }
 
+// DefaultRedisKeyPrefix is the key prefix used when redis.key_prefix is not
+// set.
+const DefaultRedisKeyPrefix = "homefs:"
+
+// RedisConfig makes HomeFS keep its state (sessions, unlocked shares and
+// the failed login counters) in Redis instead of its memory. It is used only
+// if URL is set.
+type RedisConfig struct {
+	// URL is the address of the server: redis://[user:password@]host[:port][/db],
+	// rediss:// for TLS, or unix:///path/to/socket[?db=N].
+	URL string `toml:"url"`
+	// KeyPrefix starts every key (DefaultRedisKeyPrefix if empty), so that
+	// several HomeFS instances, or other applications, can share a Redis.
+	KeyPrefix string `toml:"key_prefix"`
+}
+
+// Enabled reports whether Redis is configured.
+func (r RedisConfig) Enabled() bool {
+	return r.URL != ""
+}
+
+// RedactedURL returns URL with its password replaced by "xxxxx", for logs.
+func (r RedisConfig) RedactedURL() string {
+	u, err := url.Parse(r.URL)
+	if err != nil {
+		return "(invalid url)"
+	}
+	return u.Redacted()
+}
+
+// validateRedis checks redis.url and redis.key_prefix. Errors never contain
+// the password.
+func validateRedis(r RedisConfig) error {
+	if r.URL == "" {
+		if r.KeyPrefix != "" {
+			return errors.New("redis.key_prefix requires redis.url")
+		}
+		return nil
+	}
+	u, err := url.Parse(r.URL)
+	if err != nil {
+		// The error quotes the URL, which may contain the password.
+		return errors.New("redis.url is not a valid URL")
+	}
+	switch u.Scheme {
+	case "redis", "rediss":
+		if u.Hostname() == "" {
+			return fmt.Errorf("redis.url %q must contain a host", u.Redacted())
+		}
+	case "unix":
+		if u.Path == "" {
+			return fmt.Errorf("redis.url %q must contain the path of the socket", u.Redacted())
+		}
+	default:
+		return fmt.Errorf("redis.url %q must start with redis://, rediss:// or unix://", u.Redacted())
+	}
+	if strings.ContainsFunc(r.KeyPrefix, func(c rune) bool { return c <= ' ' || c == 0x7f }) {
+		return errors.New("redis.key_prefix must not contain spaces or control characters")
+	}
+	return nil
+}
+
 // sameListenAddr reports whether two listen addresses certainly collide:
 // they use the same (non-zero) port on the same host, or at least one of
 // them listens on all interfaces.
@@ -162,6 +224,7 @@ type Config struct {
 	CheckUpdates bool         `toml:"check_updates"`
 	TLS          TLSConfig    `toml:"tls"`
 	Public       PublicConfig `toml:"public"`
+	Redis        RedisConfig  `toml:"redis"`
 	Users        []User       `toml:"users"`
 }
 
@@ -200,6 +263,9 @@ func (c *Config) Validate() error {
 		if err := validatePublicURL(c.Public.URL); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if err := validateRedis(c.Redis); err != nil {
+		errs = append(errs, err)
 	}
 	if len(c.Users) == 0 {
 		errs = append(errs, errors.New("at least one [[users]] entry is required"))
@@ -407,6 +473,14 @@ check_updates = true
 # url = "https://share.example.com"
 # # Trust X-Forwarded-For/-Proto on the public listener (set for tunnels).
 # trust_proxy = true
+
+# Keep sessions, unlocked share links and the failed login counters in Redis
+# instead of memory, so that a restart signs nobody out. Without [redis]
+# (the default) HomeFS needs no Redis. HomeFS does not start while Redis
+# cannot be reached, and answers 503 to logins while it is down.
+# [redis]
+# url = "redis://localhost:6379/0" # rediss:// for TLS, or unix:///run/redis/redis.sock
+# key_prefix = "homefs:"
 
 # Users allowed to log in. Generate hashes with ` + "`homefs hash-password`" + `.
 [[users]]

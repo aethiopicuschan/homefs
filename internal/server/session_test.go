@@ -915,3 +915,98 @@ func TestMeAdmin(t *testing.T) {
 		})
 	}
 }
+
+func TestStateStoreDown(t *testing.T) {
+	t.Parallel()
+	login := map[string]string{"username": writerName, "password": writerPass}
+	tests := []struct {
+		name string
+		run  func(t *testing.T, e *testEnv, st *downState)
+	}{
+		{
+			name: "login fails with 503",
+			run: func(t *testing.T, e *testEnv, st *downState) {
+				st.down.Store(true)
+				c := e.client()
+				resp := c.postJSON("/api/login", login)
+				assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+				assert.Equal(t, "session store unavailable, try again later", resp.errorMessage())
+				assert.NotEmpty(t, resp.Header.Get("Retry-After"))
+				assert.Nil(t, sessionCookie(resp))
+				assert.Contains(t, e.logs.String(), errStateDown.Error())
+
+				st.down.Store(false)
+				assert.Equal(t, http.StatusNoContent, c.postJSON("/api/login", login).StatusCode)
+			},
+		},
+		{
+			name: "requests fail with 503 and the session survives",
+			run: func(t *testing.T, e *testEnv, st *downState) {
+				c := e.writer()
+				st.down.Store(true)
+				assert.Equal(t, http.StatusServiceUnavailable, c.get("/api/me").StatusCode)
+				assert.Equal(t, http.StatusServiceUnavailable, c.get("/api/list?path=/").StatusCode)
+				st.down.Store(false)
+				assert.Equal(t, http.StatusOK, c.get("/api/me").StatusCode)
+			},
+		},
+		{
+			name: "logout fails with 503 and keeps the cookie",
+			run: func(t *testing.T, e *testEnv, st *downState) {
+				c := e.writer()
+				st.down.Store(true)
+				resp := c.postJSON("/api/logout", nil)
+				assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+				assert.Nil(t, sessionCookie(resp))
+				st.down.Store(false)
+				assert.Equal(t, http.StatusOK, c.get("/api/me").StatusCode)
+				assert.Equal(t, http.StatusNoContent, c.postJSON("/api/logout", nil).StatusCode)
+				assert.Equal(t, http.StatusUnauthorized, c.get("/api/me").StatusCode)
+			},
+		},
+		{
+			name: "failed logins are limited by the store",
+			run: func(t *testing.T, e *testEnv, _ *downState) {
+				c := e.client()
+				for range server.LoginMaxFailures {
+					resp := c.postJSON("/api/login", map[string]string{"username": writerName, "password": "wrong"})
+					assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+				}
+				resp := c.postJSON("/api/login", login)
+				assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
+				assert.Equal(t, strconv.Itoa(int(server.LoginWindow.Seconds())), resp.Header.Get("Retry-After"))
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			st := &downState{}
+			e := newEnvWithOptions(t, []server.Option{server.WithState(st)})
+			tt.run(t, e, st)
+		})
+	}
+}
+
+func TestMeSessionsPersist(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		opts []server.Option
+		want bool
+	}{
+		{name: "in memory", want: false},
+		{name: "state store", opts: []server.Option{server.WithState(&downState{})}, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnvWithOptions(t, tt.opts)
+			var me struct {
+				SessionsPersist bool `json:"sessionsPersist"`
+			}
+			require.NoError(t, e.writer().get("/api/me").json(&me))
+			assert.Equal(t, tt.want, me.SessionsPersist)
+		})
+	}
+}

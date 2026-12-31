@@ -429,6 +429,18 @@ func TestValidate(t *testing.T) {
 		{name: "public url fragment", mutate: func(c *config.Config) { c.Public.URL = "https://example.com#x" }, wantErr: []string{"query or fragment"}},
 		{name: "public url path", mutate: func(c *config.Config) { c.Public.URL = "https://example.com/files" }, wantErr: []string{"must not contain a path"}},
 		{name: "public url unparsable", mutate: func(c *config.Config) { c.Public.URL = "https://exa mple.com" }, wantErr: []string{"public.url"}},
+		{name: "redis", mutate: func(c *config.Config) {
+			c.Redis = config.RedisConfig{URL: "redis://:pw@localhost:6379/2", KeyPrefix: "home:"}
+		}},
+		{name: "redis tls", mutate: func(c *config.Config) { c.Redis.URL = "rediss://redis.example.com" }},
+		{name: "redis unix socket", mutate: func(c *config.Config) { c.Redis.URL = "unix:///run/redis/redis.sock?db=1" }},
+		{name: "redis scheme", mutate: func(c *config.Config) { c.Redis.URL = "http://u:secret-pw@localhost" }, wantErr: []string{`redis.url "http://u:xxxxx@localhost" must start with redis://, rediss:// or unix://`}},
+		{name: "redis without scheme", mutate: func(c *config.Config) { c.Redis.URL = "localhost:6379" }, wantErr: []string{"must start with redis://"}},
+		{name: "redis no host", mutate: func(c *config.Config) { c.Redis.URL = "redis://:secret-pw@:6379" }, wantErr: []string{`redis.url "redis://:xxxxx@:6379" must contain a host`}},
+		{name: "redis socket without path", mutate: func(c *config.Config) { c.Redis.URL = "unix://" }, wantErr: []string{"path of the socket"}},
+		{name: "redis unparsable", mutate: func(c *config.Config) { c.Redis.URL = "redis://u:secret-pw@exa mple.com" }, wantErr: []string{"redis.url is not a valid URL"}},
+		{name: "redis prefix without url", mutate: func(c *config.Config) { c.Redis.KeyPrefix = "x:" }, wantErr: []string{"redis.key_prefix requires redis.url"}},
+		{name: "redis prefix with space", mutate: func(c *config.Config) { c.Redis = config.RedisConfig{URL: "redis://localhost", KeyPrefix: "a b"} }, wantErr: []string{"redis.key_prefix must not contain spaces"}},
 		{
 			name: "multiple errors joined",
 			mutate: func(c *config.Config) {
@@ -453,6 +465,29 @@ func TestValidate(t *testing.T) {
 			for _, w := range tt.wantErr {
 				assert.Contains(t, err.Error(), w)
 			}
+			assert.NotContains(t, err.Error(), "secret-pw")
+		})
+	}
+}
+
+func TestRedisConfig(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name         string
+		cfg          config.RedisConfig
+		wantEnabled  bool
+		wantRedacted string
+	}{
+		{name: "empty", wantRedacted: ""},
+		{name: "without password", cfg: config.RedisConfig{URL: "redis://localhost:6379/0"}, wantEnabled: true, wantRedacted: "redis://localhost:6379/0"},
+		{name: "with password", cfg: config.RedisConfig{URL: "rediss://user:secret@redis.example.com"}, wantEnabled: true, wantRedacted: "rediss://user:xxxxx@redis.example.com"},
+		{name: "unparsable", cfg: config.RedisConfig{URL: "redis://u:secret@exa mple"}, wantEnabled: true, wantRedacted: "(invalid url)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.wantEnabled, tt.cfg.Enabled())
+			assert.Equal(t, tt.wantRedacted, tt.cfg.RedactedURL())
 		})
 	}
 }

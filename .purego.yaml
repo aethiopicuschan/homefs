@@ -4,3 +4,25 @@ dependencies: true # also inspect other modules (default)
 
 rules:
   all: true
+
+# The Redis client (only used with [redis] in the configuration) and its
+# dependencies. Everything else must stay pure Go.
+exceptions:
+  - rule: no-assembly
+    package: github.com/cespare/xxhash/v2
+    reason: go-redis hashes cluster slots with xxhash, which has an assembly fast path (a pure Go fallback exists, but the package is not built with purego).
+  - rule: no-unsafe
+    package: github.com/cespare/xxhash/v2
+    reason: xxhash hashes strings without copying them; dependency of go-redis.
+  - rule: no-unsafe
+    package: github.com/redis/go-redis/v9/internal/util
+    reason: go-redis converts between strings and byte slices without copying.
+  - rule: no-unsafe
+    package: go.uber.org/atomic
+    reason: atomic.UnsafePointer of the connection pool of go-redis.
+  - rule: no-assembly
+    package: golang.org/x/sys/cpu
+    reason: CPU feature detection, used by go-redis; part of the Go project.
+  - rule: no-unsafe
+    package: golang.org/x/sys/cpu
+    reason: CPU feature detection, used by go-redis; part of the Go project.

@@ -1249,3 +1249,40 @@ func TestPreviewKind(t *testing.T) {
 		})
 	}
 }
+
+func TestShareUnlockStateStoreDown(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		// unlockFirst unlocks the share before the store goes down.
+		unlockFirst bool
+		wantUnlock  int
+	}{
+		{name: "unlock fails with 503", wantUnlock: http.StatusServiceUnavailable},
+		{name: "an earlier unlock does not open the share", unlockFirst: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			st := &downState{}
+			e := newEnvWithOptions(t, []server.Option{server.WithState(st)})
+			v := e.shared("a.txt", "secret-data", map[string]any{"password": sharePassword})
+			c := e.publicClient()
+			if tt.unlockFirst {
+				require.Equal(t, http.StatusNoContent, c.unlock(v.ID, sharePassword).StatusCode)
+				require.Equal(t, http.StatusOK, c.get("/share/"+v.ID+"/download").StatusCode)
+			}
+			st.down.Store(true)
+			if tt.wantUnlock != 0 {
+				resp := c.unlock(v.ID, sharePassword)
+				assert.Equal(t, tt.wantUnlock, resp.StatusCode)
+				assert.Nil(t, shareCookie(resp))
+			}
+			assert.NotEqual(t, http.StatusOK, c.get("/share/"+v.ID+"/download").StatusCode)
+			st.down.Store(false)
+			if tt.unlockFirst {
+				assert.Equal(t, http.StatusOK, c.get("/share/"+v.ID+"/download").StatusCode)
+			}
+		})
+	}
+}

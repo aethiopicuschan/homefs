@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/aethiopicuschan/homefs/internal/config"
+	"github.com/aethiopicuschan/homefs/internal/redisstore"
 	"github.com/aethiopicuschan/homefs/internal/server"
 	"github.com/aethiopicuschan/homefs/internal/share"
 	"github.com/aethiopicuschan/homefs/internal/storage"
@@ -130,6 +132,23 @@ func (a *app) runServer(ctx context.Context, args []string) (int, *update.Result
 			logger.Error("saving share links failed", "error", err)
 		}
 	}()
+	// Sessions and the other state stay in memory unless [redis] is set.
+	stateOpts := []server.Option{}
+	if cfg.Redis.Enabled() {
+		rs, err := redisstore.Open(ctx, cfg.Redis.URL, cmp.Or(cfg.Redis.KeyPrefix, config.DefaultRedisKeyPrefix))
+		if err != nil {
+			return a.errorf("serve", "%v", err), nil
+		}
+		defer func() { _ = rs.Close() }()
+		// Every server of the same Redis signs resume tokens with the same
+		// key, which also survives restarts.
+		key, err := rs.Secret(ctx, "resume-key", 32)
+		if err != nil {
+			return a.errorf("serve", "%v", err), nil
+		}
+		stateOpts = append(stateOpts, server.WithState(rs), server.WithResumeKey(key))
+		logger.Info("keeping sessions in redis", "url", cfg.Redis.RedactedURL())
+	}
 	current := a.currentVersion()
 	checker := update.NewChecker(current, cfg.CheckUpdates, append([]update.CheckerOption{
 		update.WithCheckerLogger(logger),
@@ -157,13 +176,13 @@ func (a *app) runServer(ctx context.Context, args []string) (int, *update.Result
 		default:
 		}
 	}
-	handler := server.New(cfg, homes,
+	handler := server.New(cfg, homes, append([]server.Option{
 		server.WithLogger(logger),
 		server.WithShares(shares),
 		server.WithVersion(current),
 		server.WithUpdateChecker(checker),
 		server.WithUpdater(updater, requestRestart),
-	)
+	}, stateOpts...)...)
 	newServer := func(h http.Handler) *http.Server {
 		return &http.Server{
 			Handler:           h,

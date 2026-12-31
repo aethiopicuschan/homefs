@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"mime/multipart"
@@ -23,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/aethiopicuschan/homefs/internal/auth"
 	"github.com/aethiopicuschan/homefs/internal/config"
 	"github.com/aethiopicuschan/homefs/internal/server"
 	"github.com/aethiopicuschan/homefs/internal/share"
@@ -500,3 +502,95 @@ func newTagAPI(t *testing.T, tag string) *tagAPI {
 }
 
 func (a *tagAPI) set(tag string) { a.tag.Store(&tag) }
+
+// errStateDown is returned by downState while it is down.
+var errStateDown = errors.New("state store down")
+
+// downState is an in-memory auth.StateStore that fails every operation
+// while down is set, like Redis that cannot be reached.
+type downState struct {
+	down atomic.Bool
+}
+
+func (d *downState) Sessions(name string, ttl time.Duration, now func() time.Time) auth.SessionStore {
+	return &downSessions{d: d, s: auth.MemoryState{}.Sessions(name, ttl, now)}
+}
+
+func (d *downState) Limiter(name string, maxFailures int, window time.Duration, now func() time.Time) auth.FailureLimiter {
+	return &downLimiter{d: d, l: auth.MemoryState{}.Limiter(name, maxFailures, window, now)}
+}
+
+func (d *downState) err() error {
+	if d.down.Load() {
+		return errStateDown
+	}
+	return nil
+}
+
+type downSessions struct {
+	d *downState
+	s auth.SessionStore
+}
+
+func (s *downSessions) TTL() time.Duration { return s.s.TTL() }
+
+func (s *downSessions) Create(ctx context.Context, subject string) (string, error) {
+	if err := s.d.err(); err != nil {
+		return "", err
+	}
+	return s.s.Create(ctx, subject)
+}
+
+func (s *downSessions) Lookup(ctx context.Context, token string) (string, bool, error) {
+	if err := s.d.err(); err != nil {
+		return "", false, err
+	}
+	return s.s.Lookup(ctx, token)
+}
+
+func (s *downSessions) Delete(ctx context.Context, token string) error {
+	if err := s.d.err(); err != nil {
+		return err
+	}
+	return s.s.Delete(ctx, token)
+}
+
+func (s *downSessions) DeleteSubject(ctx context.Context, subject string) error {
+	if err := s.d.err(); err != nil {
+		return err
+	}
+	return s.s.DeleteSubject(ctx, subject)
+}
+
+type downLimiter struct {
+	d *downState
+	l auth.FailureLimiter
+}
+
+func (l *downLimiter) Reserve(ctx context.Context, key string) (bool, error) {
+	if err := l.d.err(); err != nil {
+		return false, err
+	}
+	return l.l.Reserve(ctx, key)
+}
+
+func (l *downLimiter) Release(ctx context.Context, key string, failed bool) error {
+	if err := l.d.err(); err != nil {
+		return err
+	}
+	return l.l.Release(ctx, key, failed)
+}
+
+func (l *downLimiter) RetryAfter(ctx context.Context, key string) (time.Duration, error) {
+	if err := l.d.err(); err != nil {
+		return 0, err
+	}
+	return l.l.RetryAfter(ctx, key)
+}
+
+func (l *downLimiter) Reset(ctx context.Context, key string) error {
+	if err := l.d.err(); err != nil {
+		return err
+	}
+	return l.l.Reset(ctx, key)
+}

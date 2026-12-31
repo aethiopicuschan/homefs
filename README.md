@@ -110,6 +110,7 @@ The web UI shows when a new release is available, but a container cannot update 
 - A notice in the web UI when a new release is published, and for admins an "Update now" button that installs it (see [Updating](#updating)).
 - Share links for single files, with optional expiry, password and download limit. A separate public-only listener lets you share them over the Internet through Cloudflare Tunnel or Tailscale Funnel without exposing HomeFS itself.
 - Multiple users with bcrypt-hashed passwords. Each user has their own files; users can also share a directory, e.g. with a read-only guest.
+- Optionally, sessions in [Redis](#sessions-in-redis), so that restarts and updates sign nobody out and several instances can share them.
 - Login rate limiting, CSRF protection, strict Content-Security-Policy, and all file access is sandboxed to the signed-in user's directory (symlinks pointing outside are not followed, so nobody can reach another user's files).
   Failed logins are limited to 5 per 15 minutes per client address and per (user name, client address) pair, so an attacker cannot lock a user out from another address.
 - Uploads are written to hidden `.homefs-tmp-*` files and moved into place when complete. Leftovers from a crash that are older than 24 hours are removed at startup and then daily.
@@ -227,6 +228,11 @@ listen = "127.0.0.1:8081"         # default "": no public listener
 url = "https://share.example.com" # base URL of share links (default "")
 trust_proxy = true                # default false
 
+# Optional: keep sessions in Redis instead of memory. See "Sessions in Redis".
+[redis]
+url = "redis://localhost:6379/0" # default "": sessions are kept in memory
+key_prefix = "homefs:"           # default "homefs:"
+
 # At least one user is required. Add users with `homefs user add <name>`,
 # or generate hashes with `homefs hash-password` and edit the file by hand.
 [[users]]
@@ -241,7 +247,33 @@ read_only = true # can browse and download, but not change anything
 home = "alice"   # optional: the directory below data_dir (default: the name)
 ```
 
-Unknown keys are rejected so that typos are noticed. Run `homefs check-config` after editing the file. The file contains only password hashes, but it is created with mode `0600` anyway. `homefs user add` keeps the existing comments, the file mode and the owner, and checks the result before replacing the file. Restart the server to apply changes. Sessions are kept in memory, so a restart signs everybody out.
+Unknown keys are rejected so that typos are noticed. Run `homefs check-config` after editing the file. The file contains only password hashes, but it is created with mode `0600` anyway. `homefs user add` keeps the existing comments, the file mode and the owner, and checks the result before replacing the file. Restart the server to apply changes. Sessions are kept in memory unless [Redis](#sessions-in-redis) is configured, so a restart signs everybody out.
+
+### Sessions in Redis
+
+By default HomeFS keeps its state in memory: the login sessions, unlocked password-protected share links, the counters of failed logins and share unlocks, and the key that signs resume tokens of share downloads. A restart (also for an update) signs everybody out, and several HomeFS processes cannot share it. With a `[redis]` section, HomeFS keeps all of this in Redis (or a compatible server such as Valkey) instead:
+
+```toml
+[redis]
+url = "redis://localhost:6379/0"
+# key_prefix = "homefs:"
+```
+
+- `url` is `redis://[user:password@]host[:port][/db]`, `rediss://...` for TLS, or `unix:///path/to/redis.sock[?db=N]`. The password is never logged or printed by `check-config`; the configuration file is created with mode `0600` (`0640` for the [systemd](#systemd) setup).
+- Every key starts with `key_prefix`, so that several HomeFS instances or other applications can share a server. HomeFS instances with the same Redis and prefix share their sessions; give them the same `[[users]]` and `data_dir` too.
+- Keys contain only SHA-256 digests of session tokens, user names and client addresses, and every key but the resume token key (`<key_prefix>secret:resume-key`) expires on its own: sessions after `session_ttl`, failure counters 15 minutes after the last failure. Deleting the resume token key only invalidates download resumptions that are in progress. The share links themselves stay in `data_dir`.
+- HomeFS does not start while Redis cannot be reached. If Redis goes down while it runs, signing in, the web UI and unlocking shares answer `503 Service Unavailable` (access is denied rather than granted without Redis) until it is back; sessions are not lost. Share links without a password keep working.
+- Without `[redis]`, HomeFS makes no connection to Redis at all.
+
+With the [systemd](#systemd) units and a local Redis, let HomeFS start after it with `sudo systemctl edit homefs`:
+
+```ini
+[Unit]
+After=redis-server.service
+Wants=redis-server.service
+```
+
+(The unit is called `redis.service` or `valkey.service` on some distributions.)
 
 ## Users and their files
 
@@ -487,7 +519,7 @@ When someone is signed in to the web UI, HomeFS asks GitHub for the latest relea
 
 ### From the web UI (admins)
 
-Users with `admin = true` (`homefs user add -admin`, and the user created by `homefs init`) can update from the web UI: clicking the highlighted version badge (or the "Update now" button of the update dialog) asks for confirmation and starts the update. HomeFS then downloads `homefs_<version>_linux_<arch>.tar.gz` and `checksums.txt` of the release from GitHub, refuses the archive unless its SHA-256 matches `checksums.txt`, checks that the new binary reports the expected version, and atomically replaces the executable, keeping its permissions and owner. **Sessions are kept in memory, so everybody is signed out by the restart.** Only a strictly newer release is installed, and only one update runs at a time. `admin` is independent of `read_only`.
+Users with `admin = true` (`homefs user add -admin`, and the user created by `homefs init`) can update from the web UI: clicking the highlighted version badge (or the "Update now" button of the update dialog) asks for confirmation and starts the update. HomeFS then downloads `homefs_<version>_linux_<arch>.tar.gz` and `checksums.txt` of the release from GitHub, refuses the archive unless its SHA-256 matches `checksums.txt`, checks that the new binary reports the expected version, and atomically replaces the executable, keeping its permissions and owner. **Sessions are kept in memory, so everybody is signed out by the restart** (unless they are kept in [Redis](#sessions-in-redis)). Only a strictly newer release is installed, and only one update runs at a time. `admin` is independent of `read_only`.
 
 Who installs the update depends on how HomeFS runs:
 

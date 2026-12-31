@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -8,7 +9,6 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
-	"math"
 	"net"
 	"net/http"
 	"strconv"
@@ -56,11 +56,13 @@ func (s *Server) initShares() {
 	if s.shareCost == 0 {
 		s.shareCost = bcrypt.DefaultCost
 	}
-	s.grants = auth.NewSessions(ShareGrantTTL, s.now)
-	s.unlockIPLimiter = auth.NewLimiter(ShareUnlockMaxFailures, ShareUnlockWindow, s.now)
-	s.unlockShareLimiter = auth.NewLimiter(ShareUnlockMaxFailures, ShareUnlockWindow, s.now)
-	s.resumeKey = make([]byte, 32)
-	_, _ = rand.Read(s.resumeKey) // never fails
+	s.grants = s.state.Sessions("share-grant", ShareGrantTTL, s.now)
+	s.unlockIPLimiter = s.state.Limiter("unlock-ip", ShareUnlockMaxFailures, ShareUnlockWindow, s.now)
+	s.unlockShareLimiter = s.state.Limiter("unlock-share", ShareUnlockMaxFailures, ShareUnlockWindow, s.now)
+	if s.resumeKey == nil {
+		s.resumeKey = make([]byte, 32)
+		_, _ = rand.Read(s.resumeKey) // never fails
+	}
 	s.publicAssets = map[string]bool{}
 	for _, name := range web.SharePageAssets() {
 		s.publicAssets[name] = true
@@ -198,7 +200,12 @@ func (s *Server) unlocked(r *http.Request, sh share.Share) bool {
 	if err != nil {
 		return false
 	}
-	id, ok := s.grants.Lookup(c.Value)
+	id, ok, err := s.grants.Lookup(r.Context(), c.Value)
+	if err != nil {
+		// Without the store, the share stays locked.
+		s.logger.ErrorContext(r.Context(), "state store unavailable", "error", err)
+		return false
+	}
 	return ok && id == sh.ID
 }
 
@@ -264,31 +271,41 @@ func (s *Server) handleShareUnlock(w http.ResponseWriter, r *http.Request, id st
 	}
 	ip := s.clientIP(r)
 	perIP := s.limitUnlocksByIP(r)
+	ctx := context.WithoutCancel(r.Context())
 	// Reserve before running bcrypt, as for logins.
-	if perIP && !s.unlockIPLimiter.Reserve(ip) {
-		tooManyUnlocks(w, s.unlockIPLimiter.RetryAfter(ip))
-		return
-	}
-	if !s.unlockShareLimiter.Reserve(sh.ID) {
-		if perIP {
-			s.unlockIPLimiter.Release(ip, false)
+	if perIP {
+		if ok, err := s.unlockIPLimiter.Reserve(ctx, ip); err != nil {
+			s.stateUnavailable(w, r, err)
+			return
+		} else if !ok {
+			s.tooManyUnlocks(w, r, s.unlockIPLimiter, ip)
+			return
 		}
-		tooManyUnlocks(w, s.unlockShareLimiter.RetryAfter(sh.ID))
+	}
+	if ok, err := s.unlockShareLimiter.Reserve(ctx, sh.ID); err != nil || !ok {
+		if perIP {
+			s.release(ctx, s.unlockIPLimiter, ip, false)
+		}
+		if err != nil {
+			s.stateUnavailable(w, r, err)
+		} else {
+			s.tooManyUnlocks(w, r, s.unlockShareLimiter, sh.ID)
+		}
 		return
 	}
 	ok = auth.CheckPassword(sh.PasswordHash, req.Password)
 	if perIP {
-		s.unlockIPLimiter.Release(ip, !ok)
+		s.release(ctx, s.unlockIPLimiter, ip, !ok)
 	}
-	s.unlockShareLimiter.Release(sh.ID, !ok)
+	s.release(ctx, s.unlockShareLimiter, sh.ID, !ok)
 	if !ok {
 		s.logger.WarnContext(r.Context(), "share unlock failed", "remote", ip, "public", isPublic(r))
 		writeError(w, http.StatusUnauthorized, "wrong password")
 		return
 	}
-	token, err := s.grants.Create(sh.ID)
+	token, err := s.grants.Create(ctx, sh.ID)
 	if err != nil {
-		s.fail(w, r, err)
+		s.stateUnavailable(w, r, err)
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -322,8 +339,8 @@ func (s *Server) limitUnlocksByIP(r *http.Request) bool {
 	return ip == nil || !ip.IsLoopback()
 }
 
-func tooManyUnlocks(w http.ResponseWriter, retry time.Duration) {
-	w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retry.Seconds())))))
+func (s *Server) tooManyUnlocks(w http.ResponseWriter, r *http.Request, l auth.FailureLimiter, key string) {
+	setRetryAfter(w, s.retryAfter(r, l, key))
 	writeError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
 }
 
