@@ -126,6 +126,7 @@ const messages = {
 		previous: "Previous",
 		readOnlyUser: "Read-only access",
 		refresh: "Refresh",
+		reload: "Reload",
 		remainingDownloads: "Downloads left",
 		rename: "Rename",
 		renamed: "Renamed “{0}” to “{1}”",
@@ -196,6 +197,32 @@ const messages = {
 			"This file is password protected. Enter the password to download it.",
 		upCancelled: "Cancelled",
 		upConflict: "Already exists",
+		updateAskAdmin: "Ask the administrator of this server to update it.",
+		updateAvailable: "{0} available",
+		updateCheckFailed: "Could not check for the latest version",
+		updateConfirmMessage:
+			"The server restarts after the update. Everyone, including you, is signed out, and uploads and downloads in progress are interrupted.",
+		updateConfirmTitle: "Update to {0}?",
+		updateConflict:
+			"There is no newer version to install, or an update is already in progress",
+		updateDone: "HomeFS was updated to {0}. Please log in again.",
+		updateFailed: "Could not update: {0}",
+		updateInstalling: "Downloading and installing {0}… This can take a minute.",
+		updateManual:
+			'This server cannot update itself from the web UI. On Linux, run "sudo homefs update" on the server and restart the service, or download the release for your platform from the release page, replace the homefs binary and restart the service. With Docker, pull the new image and recreate the container:',
+		updateMessage: "HomeFS {0} is available. This server is running {1}.",
+		updateNow: "Update now",
+		updateReleaseNotes: "Release notes for {0}",
+		updateReloading: "The server is back. Reloading…",
+		updateRestarting:
+			"Updating to {0}. Waiting for the server to restart… This can take a few minutes.",
+		updateRestartNote:
+			"Updating installs the new version and restarts the server. Everyone, including you, will be signed out and must log in again.",
+		updateTimeout:
+			'The server did not come back within 5 minutes. Reload the page to check whether the update finished. If the server uses the bundled systemd units, run "journalctl -u homefs-update" on it to see the log of the update.',
+		updateTitle: "Update available",
+		updateUnavailableReason: "Reason: {0}",
+		updateUnsupported: "This server cannot update itself",
 		upDone: "Done",
 		upFailed: "Failed",
 		uploadFiles: "Upload files",
@@ -333,6 +360,7 @@ const messages = {
 		previous: "前へ",
 		readOnlyUser: "読み取り専用",
 		refresh: "再読み込み",
+		reload: "ページを再読み込み",
 		remainingDownloads: "残りダウンロード回数",
 		rename: "名前を変更",
 		renamed: "「{0}」の名前を「{1}」に変更しました",
@@ -402,6 +430,34 @@ const messages = {
 			"このファイルはパスワードで保護されています。ダウンロードするにはパスワードを入力してください。",
 		upCancelled: "キャンセル済み",
 		upConflict: "既に存在します",
+		updateAskAdmin: "更新するには、このサーバーの管理者に依頼してください。",
+		updateAvailable: "{0} が利用可能",
+		updateCheckFailed: "最新バージョンを確認できませんでした",
+		updateConfirmMessage:
+			"更新後にサーバーが再起動します。あなたを含む全員がログアウトされ、実行中のアップロードとダウンロードは中断されます。",
+		updateConfirmTitle: "{0} に更新しますか?",
+		updateConflict:
+			"インストールできる新しいバージョンがないか、既に更新中です",
+		updateDone: "HomeFS を {0} に更新しました。もう一度ログインしてください。",
+		updateFailed: "更新できませんでした: {0}",
+		updateInstalling:
+			"{0} をダウンロードしてインストールしています… 1 分ほどかかることがあります。",
+		updateManual:
+			"このサーバーは Web 画面からは更新できません。Linux ではサーバー上で「sudo homefs update」を実行してサービスを再起動するか、リリースページからお使いの環境向けのファイルをダウンロードして homefs のバイナリを置き換え、サービスを再起動してください。Docker の場合は新しいイメージを取得してコンテナを作り直してください:",
+		updateMessage:
+			"HomeFS {0} が利用可能です。このサーバーのバージョンは {1} です。",
+		updateNow: "今すぐ更新",
+		updateReleaseNotes: "{0} のリリースノート",
+		updateReloading: "サーバーが再起動しました。再読み込みしています…",
+		updateRestarting:
+			"{0} に更新しています。サーバーの再起動を待っています… 数分かかることがあります。",
+		updateRestartNote:
+			"更新すると新しいバージョンをインストールしてサーバーを再起動します。あなたを含む全員がログアウトされ、もう一度ログインが必要になります。",
+		updateTimeout:
+			"5 分以内にサーバーが応答しませんでした。ページを再読み込みして、更新が完了したか確認してください。同梱の systemd ユニットを使っている場合は、サーバー上で「journalctl -u homefs-update」を実行するとログを確認できます。",
+		updateTitle: "アップデートがあります",
+		updateUnavailableReason: "理由: {0}",
+		updateUnsupported: "このサーバーは自動では更新できません",
 		upDone: "完了",
 		upFailed: "失敗",
 		uploadFiles: "ファイルをアップロード",

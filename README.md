@@ -71,6 +71,8 @@ password_hash = "$2a$10$..." # output of hash-password
 
 The image runs as UID/GID 10001 and listens on port 8080. Check the file with `docker compose run --rm --no-deps homefs check-config`. The configuration is mounted read-only, so `homefs user add` cannot change it from inside the container; add users with `hash-password` and edit the file on the host instead.
 
+The web UI shows when a new release is available, but a container cannot update itself (the image sets `HOMEFS_DISABLE_SELF_UPDATE=1`). Pull the new image instead: `docker compose pull && docker compose up -d` (with `build: .`, check out the new release and run `docker compose up -d --build`). See [Updating](#updating).
+
 ## Features
 
 - Web UI that works in any modern browser, including phones. It is shown in Japanese or English depending on the browser language, and follows the system dark mode.
@@ -79,6 +81,7 @@ The image runs as UID/GID 10001 and listens on port 8080. Check the file with `d
 - Preview images, videos, audio, PDFs and text files in the browser.
 - Create folders, rename, move and delete files, and search file names recursively.
 - Disk usage display.
+- A notice in the web UI when a new release is published, and for admins an "Update now" button that installs it (see [Updating](#updating)).
 - Share links for single files, with optional expiry, password and download limit. A separate public-only listener lets you share them over the Internet through Cloudflare Tunnel or Tailscale Funnel without exposing HomeFS itself.
 - Multiple users with bcrypt-hashed passwords. Each user has their own files; users can also share a directory, e.g. with a read-only guest.
 - Login rate limiting, CSRF protection, strict Content-Security-Policy, and all file access is sandboxed to the signed-in user's directory (symlinks pointing outside are not followed, so nobody can reach another user's files).
@@ -107,11 +110,12 @@ Then open <http://localhost:8080> and sign in.
 printf '%s\n' 'your-password' | homefs init -user alice -data /srv/homefs
 ```
 
-Add more users with `homefs user add`. It asks for the new user's password (twice on a terminal, or as one line from standard input) and appends a `[[users]]` entry to the configuration file. `-read-only` creates a user who can only browse and download, `-home <dir>` sets the user's [home directory](#users-and-their-files) (e.g. to share another user's files), and `-config <file>` selects the file (otherwise the search order below is used). Flags must come before the name. Restart the server to apply the change.
+Add more users with `homefs user add`. It asks for the new user's password (twice on a terminal, or as one line from standard input) and appends a `[[users]]` entry to the configuration file. `-read-only` creates a user who can only browse and download, `-admin` a user who can [update HomeFS](#updating) from the web UI, `-home <dir>` sets the user's [home directory](#users-and-their-files) (e.g. to share another user's files), and `-config <file>` selects the file (otherwise the search order below is used). Flags must come before the name. Restart the server to apply the change.
 
 ```sh
 homefs user add bob                        # files in <data_dir>/bob
 homefs user add -read-only -home bob guest # browses bob's files, read-only
+homefs user add -admin carol               # may update HomeFS from the web UI
 ```
 
 ## Usage
@@ -121,17 +125,35 @@ homefs [serve] [-config path] [-listen addr] [-data dir]
 homefs <command> [flags]
 ```
 
-| Command         | Description                                                                           |
-| --------------- | ------------------------------------------------------------------------------------- |
-| `serve`         | Run the server. This is the default when no command is given.                         |
-| `init`          | Create a configuration file with a first user.                                        |
-| `user add`      | Add a user to the configuration file (`-read-only`, `-home <dir>`, `-config <file>`). |
-| `hash-password` | Read a password and print its bcrypt hash, for adding `[[users]]` entries.            |
-| `check-config`  | Load and validate the configuration file and print a summary.                         |
-| `version`       | Print the version.                                                                    |
-| `help`          | Show the help. `homefs <command> -h` shows the flags of a command.                    |
+| Command         | Description                                                                                     |
+| --------------- | ----------------------------------------------------------------------------------------------- |
+| `serve`         | Run the server. This is the default when no command is given.                                   |
+| `init`          | Create a configuration file with a first user.                                                  |
+| `user add`      | Add a user to the configuration file (`-read-only`, `-admin`, `-home <dir>`, `-config <file>`). |
+| `hash-password` | Read a password and print its bcrypt hash, for adding `[[users]]` entries.                      |
+| `check-config`  | Load and validate the configuration file and print a summary.                                   |
+| `update`        | Replace the binary with the latest release from GitHub (Linux only), see [Updating](#updating). |
+| `version`       | Print the version.                                                                              |
+| `help`          | Show the help. `homefs <command> -h` shows the flags of a command.                              |
 
 `serve` stops gracefully on `SIGINT` or `SIGTERM`. `-listen` and `-data` override the values from the configuration file.
+
+`homefs update` needs no configuration file and ignores `check_updates`; running it is the consent to ask GitHub. It installs only strictly newer releases (never a downgrade) and exits with `0` when it installed an update or there was nothing to do, `1` on errors and `2` on invalid flags.
+
+| Flag              | Description                                                                                                                                                                                                                                                                  |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-check`          | Only print the running and the latest version (exit status `0` either way).                                                                                                                                                                                                  |
+| `-to vX.Y.Z`      | Install this release instead of the latest one. It must be newer than the running version.                                                                                                                                                                                   |
+| `-request <file>` | Remove `<file>` and install the latest release if the file names it. Used by `homefs-update.service`: the file is written by the unprivileged server, so symlinks, non-regular files, files over 128 bytes and anything but a release tag are refused, and so is any version other than the latest release on GitHub (looked up by this command). A missing file is not an error. |
+| `-restart <unit>` | After installing (and only then), run `systemctl restart <unit>` and wait for it, e.g. `-restart homefs.service`.                                                                                                                                                            |
+
+Environment variables:
+
+| Variable                     | Description                                                                                                                                                                                 |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `HOMEFS_CONFIG`              | Configuration file to use instead of the search path.                                                                                                                                       |
+| `HOMEFS_DISABLE_SELF_UPDATE` | A true value (`1`, `true`) turns updating from the web UI and `homefs update` off (set in the Docker image).                                                                                |
+| `HOMEFS_UPDATE_REQUEST`      | An absolute path. "Update now" in the web UI then only writes the latest version to this file for a privileged helper to install, see [systemd](#systemd). Set by `contrib/homefs.service`. |
 
 ## Configuration
 
@@ -142,7 +164,7 @@ HomeFS reads a single TOML file. Without `-config`, the first existing file of t
 3. `~/.config/homefs/config.toml`
 4. `/etc/homefs/config.toml`
 
-`homefs init` writes to the first of the first three locations that applies.
+`homefs init` writes to the first of the first three locations that applies. The user it creates is an admin (`admin = true`).
 
 ```toml
 # Address to listen on. Default ":8080".
@@ -162,6 +184,11 @@ session_ttl = "168h"
 # Default false. Only enable it when HomeFS is reachable through the proxy only.
 trust_proxy = false
 
+# Look up the latest release on GitHub and show a notice in the web UI when
+# it is newer. Default true. false disables every request to GitHub, and with
+# it updating from the web UI. See "Updating".
+check_updates = true
+
 # Serve HTTPS directly. Set both or neither.
 [tls]
 cert_file = "/etc/homefs/cert.pem"
@@ -179,6 +206,7 @@ trust_proxy = true                # default false
 [[users]]
 name = "alice"
 password_hash = "$2a$10$..."
+admin = true     # may update HomeFS from the web UI (default false)
 
 [[users]]
 name = "guest"
@@ -377,7 +405,10 @@ server {
 
 ## systemd
 
-An example unit is in [`contrib/homefs.service`](contrib/homefs.service). It runs HomeFS as a dedicated `homefs` user with the configuration in `/etc/homefs/config.toml` and the data in `/var/lib/homefs` (one directory per user, e.g. `/var/lib/homefs/admin`).
+The example units in [`contrib/`](contrib/) run HomeFS as a dedicated `homefs` user with the configuration in `/etc/homefs/config.toml` and the data in `/var/lib/homefs` (one directory per user, e.g. `/var/lib/homefs/admin`):
+
+- [`homefs.service`](contrib/homefs.service) runs the server, heavily sandboxed (`ProtectSystem=strict`, no capabilities, writes only to `/var/lib/homefs`).
+- [`homefs-update.path`](contrib/homefs-update.path) and [`homefs-update.service`](contrib/homefs-update.service) install updates started with "Update now" in the web UI, see below. If you leave them out, also turn the button off as described [below](#how-updates-from-the-web-ui-work-with-these-units); otherwise "Update now" only leaves a request that nothing installs.
 
 ```sh
 sudo install -m 0755 homefs /usr/local/bin/homefs
@@ -385,13 +416,87 @@ sudo useradd --system --home-dir /var/lib/homefs --shell /usr/sbin/nologin homef
 sudo install -d -o root -g homefs -m 0750 /etc/homefs
 printf '%s\n' 'your-password' | sudo homefs init -config /etc/homefs/config.toml -data /var/lib/homefs -user admin
 sudo chgrp homefs /etc/homefs/config.toml && sudo chmod 0640 /etc/homefs/config.toml
-sudo install -m 0644 contrib/homefs.service /etc/systemd/system/homefs.service
+sudo install -m 0644 contrib/homefs.service contrib/homefs-update.service contrib/homefs-update.path /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now homefs
+sudo systemctl enable --now homefs.service homefs-update.path
 journalctl -u homefs -f
 ```
 
 To add a user later, run `sudo homefs user add -config /etc/homefs/config.toml <name>` and then `sudo systemctl restart homefs`. The file keeps its `root:homefs` owner and `0640` mode.
+
+### How updates from the web UI work with these units
+
+The server never gets write access to its own binary: `/usr/local/bin/homefs` stays owned by root and read-only for `homefs.service`. Instead, the work is split:
+
+1. `homefs.service` sets `HOMEFS_UPDATE_REQUEST=/var/lib/homefs/.homefs-update-request`. When an admin clicks "Update now", HomeFS checks that the latest release is newer than the running one and only writes its version (e.g. `v1.2.3`) to that file. Names starting with `.homefs-` are reserved, so the file can never clash with a user's home directory.
+2. `homefs-update.path` notices the file and starts `homefs-update.service`, which runs `/usr/local/bin/homefs update -request /var/lib/homefs/.homefs-update-request -restart homefs.service` as root, with the binary that is already installed.
+3. That command removes the request, then asks GitHub for the latest release itself and refuses the request unless it names exactly that release and it is newer than the installed one. It then downloads the release from GitHub, verifies it against `checksums.txt` and the version the new binary reports, replaces `/usr/local/bin/homefs` (keeping its owner and mode) and runs `systemctl restart homefs.service`. The web UI waits for the restart and reloads.
+
+So a compromised HomeFS process can at most ask for an update to the genuine latest release from GitHub; it cannot choose what gets installed (no prerelease, no older release, no downgrade). `homefs-update.service` is sandboxed as well, but needs network access to GitHub, write access to `/usr/local/bin` and `/var/lib/homefs`, and access to systemd for the restart. Its output is in the journal:
+
+```sh
+journalctl -u homefs-update
+```
+
+If the web UI waits for a restart that does not come, check that `homefs-update.path` is enabled (`systemctl status homefs-update.path`) and look at `journalctl -u homefs-update`. While `/var/lib/homefs/.homefs-update-request` exists, "Update now" answers that an update is already in progress; `sudo systemctl start homefs-update.path` processes it, or delete it with `sudo rm /var/lib/homefs/.homefs-update-request`.
+
+To turn updates from the web UI off (also needed if you did not install the two update units), disable the path unit and clear the variable with a drop-in. An empty value turns it off; do not write a bare `Environment=`, which would also drop `HOMEFS_CONFIG`:
+
+```sh
+sudo systemctl disable --now homefs-update.path
+sudo systemctl edit homefs
+# add these two lines in the editor:
+#   [Service]
+#   Environment=HOMEFS_UPDATE_REQUEST=
+sudo systemctl restart homefs
+```
+
+HomeFS then tries to replace `/usr/local/bin/homefs` itself, which this unit does not allow, so the web UI explains how to update by hand. Setting `check_updates = false` (and restarting HomeFS) works too, but also turns off the notice about new releases.
+
+To update from the command line instead, run `sudo homefs update` and then `sudo systemctl restart homefs` (or `sudo homefs update -restart homefs.service`), see [Updating](#updating).
+
+## Updating
+
+When someone is signed in to the web UI, HomeFS asks GitHub for the latest release (`https://api.github.com/repos/aethiopicuschan/homefs/releases/latest`, which excludes prereleases) and shows a notice next to the version in the header if it is newer than the running one. Nothing is fetched at startup; the answer is cached for 6 hours (failed checks for 15 minutes). The request tells GitHub your IP address and, in the `User-Agent`, the HomeFS version. Set `check_updates = false` to turn the check off; HomeFS then makes no outbound requests at all.
+
+### From the web UI (admins)
+
+Users with `admin = true` (`homefs user add -admin`, and the user created by `homefs init`) also get an "Update now" button. HomeFS then downloads `homefs_<version>_linux_<arch>.tar.gz` and `checksums.txt` of the release from GitHub, refuses the archive unless its SHA-256 matches `checksums.txt`, checks that the new binary reports the expected version, and atomically replaces the executable, keeping its permissions and owner. **Sessions are kept in memory, so everybody is signed out by the restart.** Only a strictly newer release is installed, and only one update runs at a time. `admin` is independent of `read_only`.
+
+Who installs the update depends on how HomeFS runs:
+
+- **With the [systemd](#systemd) units** (`HOMEFS_UPDATE_REQUEST` is set), the server only asks the root-run `homefs-update.service` to install the latest release and restart it; the binary stays read-only for the server.
+- **Otherwise**, HomeFS replaces its own executable, shuts down gracefully and starts the new binary in the same process (same PID, so supervisors keep tracking it). This needs the user running HomeFS to be able to write to the directory of its executable (symlinks are resolved), for example when you run your own build from your home directory. Keep in mind that anybody who takes over the HomeFS process could then replace the binary too.
+
+The button is only offered when all of these hold; otherwise the web UI explains how to update by hand, and the reason is logged at startup if there are admins:
+
+- HomeFS runs on Linux from a published release binary (or `go install ...@vX.Y.Z`), not a development build (`homefs version` prints `dev`).
+- `check_updates` is not `false`, and the environment variable `HOMEFS_DISABLE_SELF_UPDATE` is not set to a true value (the Docker image sets it).
+- The server can write to the directory of `HOMEFS_UPDATE_REQUEST` if it is set, or else to the directory of its executable.
+
+### From the command line
+
+`homefs update` does the same as the button, without a configuration file: it looks up the latest release, and if it is newer than the running binary, downloads and verifies it and replaces the binary. Run it as the owner of the binary, then restart HomeFS:
+
+```sh
+sudo homefs update -check     # only show the running and the latest version
+sudo homefs update            # install the latest release
+sudo systemctl restart homefs # or: sudo homefs update -restart homefs.service
+```
+
+`-to vX.Y.Z` installs a specific release instead, as long as it is newer than the installed one. See [Usage](#usage) for all flags.
+
+### By hand
+
+On other platforms, or to check the download yourself, download the archive for your architecture from the [releases page](https://github.com/aethiopicuschan/homefs/releases), check it against `checksums.txt` (`sha256sum --ignore-missing -c checksums.txt`), and replace the binary:
+
+```sh
+tar -xzf homefs_vX.Y.Z_linux_amd64.tar.gz
+sudo install -m 0755 homefs_vX.Y.Z_linux_amd64 /usr/local/bin/homefs
+sudo systemctl restart homefs
+```
+
+With Docker, pull the new image: `docker compose pull && docker compose up -d` (or `docker pull aethiopicuschan/homefs:latest` and recreate the container). Images never update themselves.
 
 ## Encrypting stored files
 

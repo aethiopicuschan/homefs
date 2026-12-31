@@ -52,6 +52,9 @@ COPY --from=build /out/homefs /usr/local/bin/homefs
 COPY --from=build /out/licenses /usr/share/licenses/homefs
 
 ENV HOMEFS_CONFIG=/config/config.toml
+# The binary of an image cannot be replaced from the web UI: pull a new
+# image to update.
+ENV HOMEFS_DISABLE_SELF_UPDATE=1
 
 USER 10001:10001
 EXPOSE 8080

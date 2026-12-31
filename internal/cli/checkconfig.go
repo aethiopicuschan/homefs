@@ -34,6 +34,7 @@ func (a *app) checkConfig(args []string) int {
 	}
 	fmt.Fprintf(w, "  session_ttl:     %s\n", cfg.SessionTTL.Duration)
 	fmt.Fprintf(w, "  trust_proxy:     %t\n", cfg.TrustProxy)
+	fmt.Fprintf(w, "  check_updates:   %t\n", cfg.CheckUpdates)
 	if cfg.TLS.Enabled() {
 		fmt.Fprintf(w, "  tls:             %s, %s\n", cfg.TLS.CertFile, cfg.TLS.KeyFile)
 	} else {
@@ -57,6 +58,9 @@ func (a *app) checkConfig(args []string) int {
 		mode := "read-write"
 		if u.ReadOnly {
 			mode = "read-only"
+		}
+		if u.Admin {
+			mode += ", admin"
 		}
 		fmt.Fprintf(w, "    - %s (%s, home: %s)\n", u.Name, mode, u.HomeDir())
 	}

@@ -145,6 +145,18 @@ func TestAppendUser(t *testing.T) {
 			wantTail: "\n\n[[users]]\nname = \"guest\"\npassword_hash = \"" + testHash + "\"\nread_only = true\nhome = \"alice\"\n",
 		},
 		{
+			name:     "admin",
+			input:    base,
+			user:     config.User{Name: "root", PasswordHash: testHash, Admin: true},
+			wantTail: "\n\n[[users]]\nname = \"root\"\npassword_hash = \"" + testHash + "\"\nread_only = false\nadmin = true\n",
+		},
+		{
+			name:     "read-only admin with home",
+			input:    base,
+			user:     config.User{Name: "ops", PasswordHash: testHash, ReadOnly: true, Home: "alice", Admin: true},
+			wantTail: "read_only = true\nhome = \"alice\"\nadmin = true\n",
+		},
+		{
 			name:     "without home",
 			input:    base,
 			user:     config.User{Name: "bob", PasswordHash: testHash},
@@ -219,7 +231,10 @@ func TestAppendUser(t *testing.T) {
 			got := string(out)
 			assert.True(t, strings.HasPrefix(got, tt.input), "original content must be kept unchanged")
 			assert.Contains(t, got, tt.wantTail)
-			if strings.Contains(tt.wantTail, "read_only") {
+			if !tt.user.Admin {
+				assert.NotContains(t, got[len(tt.input):], "admin =")
+			}
+			if strings.Contains(tt.wantTail, "read_only") || strings.Contains(tt.wantTail, "admin") {
 				assert.True(t, strings.HasSuffix(got, tt.wantTail))
 			}
 			cfg, err := config.Parse(out, env(nil))

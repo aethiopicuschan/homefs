@@ -43,9 +43,15 @@ type loginRequest struct {
 
 type meResponse struct {
 	Username string `json:"username"`
-	// Version is the HomeFS version: a release tag such as v1.2.3, or "dev".
-	Version  string `json:"version"`
 	ReadOnly bool   `json:"readOnly"`
+	// Admin reports whether the user may update HomeFS.
+	Admin bool `json:"admin"`
+	// SelfUpdate reports whether the user is an admin and this server can
+	// update itself (POST /api/update).
+	SelfUpdate bool `json:"selfUpdate"`
+	// SelfUpdateUnavailable explains to admins why SelfUpdate is false (""
+	// otherwise, and always "" for other users).
+	SelfUpdateUnavailable string `json:"selfUpdateUnavailable"`
 	// MaxUploadSize is the upload request size limit in bytes (0 = none),
 	// so that the UI can reject oversized files before sending them.
 	MaxUploadSize int64 `json:"maxUploadSize"`
@@ -146,13 +152,24 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
+	var selfUpdate bool
+	var unavailable string
+	if u.Admin {
+		if err := s.selfUpdateSupported(); err != nil {
+			unavailable = err.Error()
+		} else {
+			selfUpdate = true
+		}
+	}
 	writeJSON(w, http.StatusOK, meResponse{
-		Username:      u.Name,
-		Version:       s.version,
-		ReadOnly:      u.ReadOnly,
-		MaxUploadSize: s.cfg.MaxUploadSize,
-		PublicURL:     s.cfg.Public.BaseURL(),
-		PublicEnabled: s.cfg.Public.Enabled(),
+		Username:              u.Name,
+		ReadOnly:              u.ReadOnly,
+		Admin:                 u.Admin,
+		SelfUpdate:            selfUpdate,
+		SelfUpdateUnavailable: unavailable,
+		MaxUploadSize:         s.cfg.MaxUploadSize,
+		PublicURL:             s.cfg.Public.BaseURL(),
+		PublicEnabled:         s.cfg.Public.Enabled(),
 	})
 }
 
@@ -192,6 +209,17 @@ func (s *Server) writable(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if currentUser(r).ReadOnly {
 			writeError(w, http.StatusForbidden, "read-only user")
+			return
+		}
+		next(w, r)
+	}
+}
+
+// adminOnly rejects users that are not admins.
+func (s *Server) adminOnly(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !currentUser(r).Admin {
+			writeError(w, http.StatusForbidden, "admin only")
 			return
 		}
 		next(w, r)

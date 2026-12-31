@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -18,6 +19,7 @@ import (
 	"net/http/cookiejar"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/aethiopicuschan/homefs/internal/cli"
+	"github.com/aethiopicuschan/homefs/internal/update"
 )
 
 // writeCert writes a self-signed certificate for 127.0.0.1 into dir.
@@ -63,16 +66,22 @@ func startServe(t *testing.T, args []string, vars map[string]string) (addr net.A
 // public listener (nil if there is none).
 func startServePublic(t *testing.T, args []string, vars map[string]string) (addr, publicAddr net.Addr, stop func() (int, string)) {
 	t.Helper()
+	return startServeHooks(t, args, vars, cli.Hooks{})
+}
+
+// startServeHooks is like startServePublic with extra hooks (the listen
+// hooks are set by it).
+func startServeHooks(t *testing.T, args []string, vars map[string]string, hooks cli.Hooks) (addr, publicAddr net.Addr, stop func() (int, string)) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	addrc := make(chan net.Addr, 1)
 	publicc := make(chan net.Addr, 1)
 	done := make(chan int, 1)
 	var stdout, stderr syncBuffer
 	go func() {
-		done <- cli.RunWithHooks(ctx, args, strings.NewReader(""), &stdout, &stderr, env(vars), cli.Hooks{
-			OnListen:       func(a net.Addr) { addrc <- a },
-			OnPublicListen: func(a net.Addr) { publicc <- a },
-		})
+		hooks.OnListen = func(a net.Addr) { addrc <- a }
+		hooks.OnPublicListen = func(a net.Addr) { publicc <- a }
+		done <- cli.RunWithHooks(ctx, args, strings.NewReader(""), &stdout, &stderr, env(vars), hooks)
 	}()
 	select {
 	case addr = <-addrc:
@@ -712,6 +721,243 @@ func TestServePublicErrors(t *testing.T) {
 			})
 			assert.Equal(t, 1, code)
 			assert.Contains(t, stderr.String(), tt.wantStderr)
+		})
+	}
+}
+
+// getJSON decodes the JSON answer of a GET request into a map.
+func getJSON(t *testing.T, hc *http.Client, target string) map[string]any {
+	t.Helper()
+	resp, err := hc.Get(target)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var v map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&v))
+	return v
+}
+
+func TestServeSelfUpdate(t *testing.T) {
+	t.Parallel()
+	const (
+		oldTag = "v1.3.0"
+		newTag = "v1.4.0"
+		admin  = "\n[[users]]\nname = \"root\"\npassword_hash = \"%s\"\nadmin = true\n"
+	)
+	tests := []struct {
+		name           string
+		extra          string
+		wantLatest     string
+		wantSelfUpdate bool
+		// stop asks serve to stop while it shuts down for the restart.
+		stop bool
+	}{
+		{name: "update and restart", wantLatest: newTag, wantSelfUpdate: true},
+		{name: "stop during the restart", wantLatest: newTag, wantSelfUpdate: true, stop: true},
+		{name: "checks disabled", extra: "check_updates = false", wantLatest: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			exe := writeFile(t, dir, "bin/homefs", "#!/bin/sh\necho \"homefs "+oldTag+"\"\n")
+			require.NoError(t, os.Chmod(exe, 0o755))
+			apiURL, downloadURL, requests := fakeRelease(t, newTag)
+			p := writeFile(t, dir, "config.toml", validConfig(filepath.Join(dir, "data"), tt.extra)+fmt.Sprintf(admin, testHash()))
+			execc := make(chan string, 1)
+			restartc := make(chan struct{})
+			addr, _, stop := startServeHooks(t, []string{"serve", "-config", p}, nil, cli.Hooks{
+				Version:        oldTag,
+				CheckerOptions: []update.CheckerOption{update.WithLatestURL(apiURL)},
+				UpdateOptions: []update.Option{
+					update.WithDownloadURL(downloadURL),
+					update.WithPlatform("linux", "amd64"),
+					update.WithExecutable(func() (string, error) { return exe, nil }),
+					update.WithGetenv(func(string) string { return "" }),
+				},
+				OnRestart: func(ctx context.Context) {
+					close(restartc)
+					if tt.stop {
+						// Shut down only once the stop arrived.
+						<-ctx.Done()
+					}
+				},
+				Exec: func(path string) error {
+					execc <- path
+					return nil
+				},
+			})
+			base := "http://" + addr.String()
+			hc := login(t, base, "root")
+
+			me := getJSON(t, hc, base+"/api/me")
+			assert.Equal(t, true, me["admin"])
+			assert.Equal(t, tt.wantSelfUpdate, me["selfUpdate"])
+			assert.NotContains(t, me, "version")
+			assert.Equal(t, map[string]any{"current": oldTag, "latest": tt.wantLatest}, getJSON(t, hc, base+"/api/version"))
+
+			req, err := http.NewRequest(http.MethodPost, base+"/api/update", nil)
+			require.NoError(t, err)
+			req.Header.Set("X-HomeFS-Request", "1")
+			resp, err := hc.Do(req)
+			require.NoError(t, err)
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+
+			if !tt.wantSelfUpdate {
+				assert.Equal(t, http.StatusNotImplemented, resp.StatusCode, string(body))
+				assert.Contains(t, string(body), "check_updates = false")
+				assert.Zero(t, requests.Load(), "no request to GitHub")
+				code, logs := stop()
+				assert.Equal(t, 0, code)
+				assert.Contains(t, logs, "updating from the web UI is unavailable")
+				assert.Empty(t, execc)
+				return
+			}
+			require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+			assert.JSONEq(t, `{"version":"`+newTag+`"}`, string(body))
+			select {
+			case <-restartc:
+			case <-time.After(15 * time.Second):
+				require.FailNow(t, "serve did not ask for a restart")
+			}
+
+			if tt.stop {
+				// The installed binary runs on the next start only.
+				code, logs := stop()
+				assert.Equal(t, 0, code)
+				assert.Contains(t, logs, "not restarting because a stop was requested")
+				assert.Empty(t, execc)
+				b, err := os.ReadFile(exe)
+				require.NoError(t, err)
+				assert.Contains(t, string(b), "homefs "+newTag)
+				return
+			}
+			// serve shuts down by itself and executes the new binary.
+			want, err := filepath.EvalSymlinks(exe)
+			require.NoError(t, err)
+			select {
+			case got := <-execc:
+				assert.Equal(t, want, got)
+			case <-time.After(15 * time.Second):
+				require.FailNow(t, "serve did not restart")
+			}
+			code, logs := stop()
+			assert.Equal(t, 0, code)
+			assert.Contains(t, logs, "restarting to run the new version")
+			assert.NotContains(t, logs, "msg=stopped")
+			b, err := os.ReadFile(exe)
+			require.NoError(t, err)
+			assert.Contains(t, string(b), "homefs "+newTag)
+		})
+	}
+}
+
+func TestServeUpdateRequest(t *testing.T) {
+	t.Parallel()
+	const (
+		oldTag = "v1.3.0"
+		newTag = "v1.4.0"
+		admin  = "\n[[users]]\nname = \"root\"\npassword_hash = \"%s\"\nadmin = true\n"
+	)
+	tests := []struct {
+		name string
+		// pending writes a request before serve starts.
+		pending    bool
+		wantStatus int
+		wantBody   string
+		wantFile   string
+	}{
+		{name: "request written", wantStatus: http.StatusAccepted, wantBody: `{"version":"` + newTag + `"}`, wantFile: newTag + "\n"},
+		{name: "request pending", pending: true, wantStatus: http.StatusConflict, wantBody: `{"error":"an update is already in progress"}`, wantFile: "v1.3.5\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			dataDir := filepath.Join(dir, "data")
+			exe := writeFile(t, dir, "bin/homefs", "#!/bin/sh\necho \"homefs "+oldTag+"\"\n")
+			require.NoError(t, os.Chmod(exe, 0o755))
+			reqFile := filepath.Join(dataDir, ".homefs-update-request")
+			if tt.pending {
+				writeFile(t, dataDir, ".homefs-update-request", "v1.3.5\n")
+			} else {
+				require.NoError(t, os.MkdirAll(dataDir, 0o755))
+			}
+			if os.Geteuid() != 0 {
+				// Only the directory of the request file has to be
+				// writable, as with the bundled systemd unit.
+				require.NoError(t, os.Chmod(filepath.Dir(exe), 0o555))
+				t.Cleanup(func() { _ = os.Chmod(filepath.Dir(exe), 0o755) })
+			}
+			apiURL, downloadURL, requests := fakeRelease(t, newTag)
+			p := writeFile(t, dir, "config.toml", validConfig(dataDir, "")+fmt.Sprintf(admin, testHash()))
+			addr, _, stop := startServeHooks(t, []string{"serve", "-config", p}, map[string]string{update.EnvUpdateRequest: reqFile}, cli.Hooks{
+				Version:        oldTag,
+				CheckerOptions: []update.CheckerOption{update.WithLatestURL(apiURL)},
+				UpdateOptions: []update.Option{
+					update.WithDownloadURL(downloadURL),
+					update.WithPlatform("linux", "amd64"),
+					update.WithExecutable(func() (string, error) { return exe, nil }),
+				},
+				OnRestart: func(context.Context) { t.Error("serve must not restart in request mode") },
+				Exec: func(string) error {
+					t.Error("serve must not execute a binary in request mode")
+					return nil
+				},
+			})
+			base := "http://" + addr.String()
+			hc := login(t, base, "root")
+			me := getJSON(t, hc, base+"/api/me")
+			assert.Equal(t, true, me["selfUpdate"], me["selfUpdateUnavailable"])
+
+			req, err := http.NewRequest(http.MethodPost, base+"/api/update", nil)
+			require.NoError(t, err)
+			req.Header.Set("X-HomeFS-Request", "1")
+			resp, err := hc.Do(req)
+			require.NoError(t, err)
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			assert.Equal(t, tt.wantStatus, resp.StatusCode, string(body))
+			assert.JSONEq(t, tt.wantBody, string(body))
+
+			b, err := os.ReadFile(reqFile)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantFile, string(b))
+			// Only the API was asked; nothing was downloaded or replaced.
+			assert.Equal(t, int64(1), requests.Load())
+			b, err = os.ReadFile(exe)
+			require.NoError(t, err)
+			assert.Contains(t, string(b), "homefs "+oldTag)
+			// The server keeps running until the helper restarts it.
+			assert.Equal(t, map[string]any{"current": oldTag, "latest": newTag}, getJSON(t, hc, base+"/api/version"))
+
+			code, logs := stop()
+			assert.Equal(t, 0, code)
+			assert.Contains(t, logs, "updates from the web UI are installed by the update helper")
+			assert.NotContains(t, logs, "not the home of any user", "the request file is no orphan")
+			assert.Contains(t, logs, "msg=stopped")
+		})
+	}
+}
+
+func TestExecSelf(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+	}{
+		{name: "refused outside Linux"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if runtime.GOOS == "linux" {
+				t.Skip("would replace the test process")
+			}
+			err := cli.ExecSelf(filepath.Join(t.TempDir(), "homefs"))
+			require.ErrorIs(t, err, errors.ErrUnsupported)
 		})
 	}
 }

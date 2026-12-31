@@ -9,6 +9,14 @@ Type=simple
 User=homefs
 Group=homefs
 Environment=HOMEFS_CONFIG=/etc/homefs/config.toml
+# "Update now" in the web UI only writes the version to install to this file
+# (in data_dir, which this service can write). homefs-update.path then starts
+# homefs-update.service, which installs it as root and restarts this
+# service; the binary in /usr/local/bin stays read-only for this service.
+# To turn updates from the web UI off, disable homefs-update.path and set
+# this variable to an empty value (see README.md); disabling only the path
+# unit leaves the button on, with nothing to install the request.
+Environment=HOMEFS_UPDATE_REQUEST=/var/lib/homefs/.homefs-update-request
 ExecStart=/usr/local/bin/homefs serve
 Restart=on-failure
 RestartSec=5s

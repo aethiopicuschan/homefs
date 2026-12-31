@@ -10,6 +10,12 @@ import {
 	showDialog,
 	toast,
 } from "./ui.js";
+import {
+	announceUpdate,
+	refreshVersion,
+	setupUpdates,
+	updateRestarting,
+} from "./update.js";
 import { UploadQueue } from "./uploads.js";
 import {
 	baseName,
@@ -85,6 +91,7 @@ function cacheElements() {
 		mainView: "main-view",
 		brandLink: "brand-link",
 		appVersion: "app-version",
+		updateBtn: "update-btn",
 		licensesBtn: "licenses-btn",
 		breadcrumbs: "breadcrumbs",
 		searchForm: "search-form",
@@ -320,10 +327,8 @@ function onLoggedIn(me) {
 		resetUserState();
 	state.owner = state.user.username;
 	document.body.classList.toggle("read-only", state.user.readOnly);
-	// A release tag such as v1.2.3, or "dev" for development builds.
-	const version = typeof me?.version === "string" ? me.version : "";
-	el.appVersion.textContent = version;
-	el.appVersion.hidden = version === "";
+	// The running version and, when there is one, the newer release.
+	refreshVersion(me);
 	el.userName.textContent = state.user.username;
 	el.userName.title = state.user.readOnly ? t("readOnlyUser") : "";
 	el.userName.classList.toggle("is-read-only", state.user.readOnly);
@@ -2028,6 +2033,7 @@ function bindEvents() {
 	el.loginForm.addEventListener("submit", handleLogin);
 	el.logoutBtn.addEventListener("click", handleLogout);
 	el.licensesBtn.addEventListener("click", openLicensesDialog);
+	setupUpdates({ versionEl: el.appVersion, noticeEl: el.updateBtn });
 	el.loginLicensesBtn.addEventListener("click", openLicensesDialog);
 	// Go through go() like the breadcrumbs: when the hash already is "#/",
 	// following the link fires no hashchange and would not clear a search.
@@ -2127,8 +2133,11 @@ async function boot() {
 	hydrateIcons(document);
 	bindEvents();
 	api.onUnauthorized(() => {
-		if (state.user) showLogin(t("sessionExpired"));
+		// After a self-update the restart ends every session on purpose; the
+		// page reloads by itself once the server is back.
+		if (state.user && !updateRestarting()) showLogin(t("sessionExpired"));
 	});
+	announceUpdate();
 	try {
 		onLoggedIn(await api.me());
 	} catch (err) {

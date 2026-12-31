@@ -104,6 +104,9 @@ func AppendUser(data []byte, u User, getenv func(string) string) ([]byte, error)
 	if u.Home != "" {
 		b.WriteString("home = " + quote(u.Home) + nl)
 	}
+	if u.Admin {
+		b.WriteString("admin = true" + nl)
+	}
 
 	out := b.Bytes()
 	added, err := Parse(out, getenv)

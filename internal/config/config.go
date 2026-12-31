@@ -137,6 +137,8 @@ type User struct {
 	// Home is the directory below data_dir holding the user's files. If
 	// empty, the user name is used. Users may share a home.
 	Home string `toml:"home"`
+	// Admin allows the user to update HomeFS from the web UI.
+	Admin bool `toml:"admin"`
 }
 
 // HomeDir returns the name of the user's home directory below data_dir:
@@ -150,14 +152,17 @@ func (u User) HomeDir() string {
 
 // Config is the homefs configuration.
 type Config struct {
-	Listen        string       `toml:"listen"`
-	DataDir       string       `toml:"data_dir"`
-	MaxUploadSize int64        `toml:"max_upload_size"`
-	SessionTTL    Duration     `toml:"session_ttl"`
-	TrustProxy    bool         `toml:"trust_proxy"`
-	TLS           TLSConfig    `toml:"tls"`
-	Public        PublicConfig `toml:"public"`
-	Users         []User       `toml:"users"`
+	Listen        string   `toml:"listen"`
+	DataDir       string   `toml:"data_dir"`
+	MaxUploadSize int64    `toml:"max_upload_size"`
+	SessionTTL    Duration `toml:"session_ttl"`
+	TrustProxy    bool     `toml:"trust_proxy"`
+	// CheckUpdates enables the lookup of new releases on GitHub. Default
+	// true; false disables every outbound request.
+	CheckUpdates bool         `toml:"check_updates"`
+	TLS          TLSConfig    `toml:"tls"`
+	Public       PublicConfig `toml:"public"`
+	Users        []User       `toml:"users"`
 }
 
 // User returns the user with the given name.
@@ -308,6 +313,9 @@ func Parse(data []byte, getenv func(string) string) (*Config, error) {
 	if !md.IsDefined("session_ttl") {
 		cfg.SessionTTL.Duration = DefaultSessionTTL
 	}
+	if !md.IsDefined("check_updates") {
+		cfg.CheckUpdates = true
+	}
 	if cfg.DataDir != "" {
 		if cfg.DataDir, err = ExpandPath(cfg.DataDir, getenv); err != nil {
 			return nil, fmt.Errorf("data_dir: %w", err)
@@ -377,6 +385,12 @@ session_ttl = "168h"
 # (the one appended by the proxy) is used as the client address.
 trust_proxy = false
 
+# Look up new releases on GitHub (only while someone uses the web UI; results
+# are cached for 6 hours, failed checks for 15 minutes) and show a notice in
+# the web UI. false disables every request to GitHub, and with it updating
+# from the web UI.
+check_updates = true
+
 # Serve HTTPS directly. Set both or neither.
 # [tls]
 # cert_file = "/etc/homefs/cert.pem"
@@ -400,6 +414,8 @@ trust_proxy = false
 	fmt.Fprintf(&b, "name = %s\n", quote(user))
 	fmt.Fprintf(&b, "password_hash = %s\n", quote(passwordHash))
 	b.WriteString(`read_only = false
+# Admins can update HomeFS from the web UI (see the README).
+admin = true
 
 # Each user's files live in data_dir/<home>, where home defaults to the user
 # name. Users with the same home share their files; e.g. a read-only guest

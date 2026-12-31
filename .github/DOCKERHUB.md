@@ -76,6 +76,7 @@ Each user's files are stored in `/data/<user>`. More users: run `hash-password` 
 - **Data:** volume `/data`, owned by the image user. Set `data_dir = "/data"`.
 - **User:** runs as UID/GID `10001`. A bind mount for `/data` must be writable by it (`sudo chown 10001:10001 <dir>`).
 - **Ports:** `8080` (web UI and API). Optionally `8081` for the public share-link listener (`[public]` in the configuration).
+- **Updates:** the web UI shows when a new release is available, but the image cannot update itself (`HOMEFS_DISABLE_SELF_UPDATE=1`). Pull the new tag and recreate the container: `docker compose pull && docker compose up -d`. `check_updates = false` in the configuration turns the check (a request to the GitHub API) off.
 - **Licenses:** the license texts of HomeFS, the Go standard library and the bundled Go modules are in `/usr/share/licenses/homefs`.
 
 ## Sharing files over the Internet

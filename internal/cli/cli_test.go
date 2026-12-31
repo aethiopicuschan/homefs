@@ -27,7 +27,7 @@ func TestHelp(t *testing.T) {
 			res := run(t, tt.args, "", env(tt.vars), cli.Hooks{})
 			assert.Equal(t, 0, res.code)
 			assert.Empty(t, res.stderr)
-			for _, cmd := range []string{"serve", "init", "user add", "hash-password", "check-config", "version", "help"} {
+			for _, cmd := range []string{"serve", "init", "user add", "hash-password", "check-config", "update", "version", "help"} {
 				assert.Contains(t, res.stdout, "  "+cmd)
 			}
 			for _, p := range tt.wantPaths {

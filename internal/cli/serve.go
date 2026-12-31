@@ -5,19 +5,23 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/aethiopicuschan/homefs/internal/config"
 	"github.com/aethiopicuschan/homefs/internal/server"
 	"github.com/aethiopicuschan/homefs/internal/share"
 	"github.com/aethiopicuschan/homefs/internal/storage"
+	"github.com/aethiopicuschan/homefs/internal/update"
 )
 
 const (
@@ -30,32 +34,65 @@ const (
 )
 
 func (a *app) serve(ctx context.Context, args []string) int {
+	code, restart := a.runServer(ctx, args)
+	if restart == nil {
+		return code
+	}
+	// A stop requested while the servers were shutting down (SIGTERM from
+	// the service manager, Ctrl-C) wins over the restart: the new binary is
+	// installed and runs on the next start.
+	if ctx.Err() != nil {
+		logStopWins(a.stderr, restart)
+		return code
+	}
+	// Every listener is closed and the shares are saved: replace this
+	// process with the updated binary (same PID, so service managers keep
+	// tracking it).
+	if err := a.exec(restart.Path); err != nil {
+		return a.errorf("serve", "restart after the update to %s: %v (start homefs again to run the new version)", restart.Version, err)
+	}
+	return code
+}
+
+// execSelf replaces the process with the executable at path, keeping the
+// arguments and the environment. Self-updates are only supported on Linux.
+func execSelf(path string) error {
+	if runtime.GOOS != "linux" {
+		return fmt.Errorf("restarting is not supported on %s: %w", runtime.GOOS, errors.ErrUnsupported)
+	}
+	return syscall.Exec(path, os.Args, os.Environ())
+}
+
+// runServer runs the server until ctx is done, a server fails or an update
+// was installed. In the last case it returns the update, after the servers
+// were shut down.
+func (a *app) runServer(ctx context.Context, args []string) (int, *update.Result) {
 	fs := a.newFlagSet("serve", "[flags]", "Run the HomeFS server until interrupted.")
 	cfgFlag := fs.String("config", "", "configuration `file` (default: first existing file of the search path)")
 	listen := fs.String("listen", "", "listen `address`, overriding the configuration (e.g. :8080)")
 	data := fs.String("data", "", "data `directory`, overriding the configuration")
 	if code, ok := a.parseFlags(fs, args); !ok {
-		return code
+		return code, nil
 	}
 
 	path, err := a.configPath(*cfgFlag)
 	if err != nil {
-		return a.errorf("serve", "%v", err)
+		return a.errorf("serve", "%v", err), nil
 	}
 	cfg, err := config.Load(path, a.getenv)
 	if err != nil {
-		return a.errorf("serve", "%v", err)
+		return a.errorf("serve", "%v", err), nil
 	}
 	if *listen != "" {
 		cfg.Listen = *listen
 	}
 	if *data != "" {
 		if cfg.DataDir, err = config.ExpandPath(*data, a.getenv); err != nil {
-			return a.errorf("serve", "-data: %v", err)
+			return a.errorf("serve", "-data: %v", err), nil
 		}
 	}
 	if err := cfg.Validate(); err != nil {
-		return a.errorf("serve", "invalid configuration: %v", err)
+		return a.errorf("serve", "invalid configuration: %v", err), nil
 	}
 
 	logger := slog.New(slog.NewTextHandler(a.stderr, nil))
@@ -66,7 +103,7 @@ func (a *app) serve(ctx context.Context, args []string) int {
 		}
 	}()
 	if err != nil {
-		return a.errorf("serve", "%v", err)
+		return a.errorf("serve", "%v", err), nil
 	}
 	warnOrphans(cfg, logger)
 
@@ -84,7 +121,7 @@ func (a *app) serve(ctx context.Context, args []string) int {
 
 	shares, err := share.Open(filepath.Join(cfg.DataDir, share.FileName), nil)
 	if err != nil {
-		return a.errorf("serve", "%v", err)
+		return a.errorf("serve", "%v", err), nil
 	}
 	// Download counts of shares without a limit are written in batches;
 	// write the last ones (after the servers have stopped).
@@ -93,7 +130,40 @@ func (a *app) serve(ctx context.Context, args []string) int {
 			logger.Error("saving share links failed", "error", err)
 		}
 	}()
-	handler := server.New(cfg, homes, server.WithLogger(logger), server.WithShares(shares), server.WithVersion(version()))
+	current := a.currentVersion()
+	checker := update.NewChecker(current, cfg.CheckUpdates, append([]update.CheckerOption{
+		update.WithCheckerLogger(logger),
+	}, a.checkerOptions...)...)
+	// With HOMEFS_UPDATE_REQUEST (set by the bundled systemd unit), updates
+	// are installed by a privileged helper that this server only asks.
+	requestFile := a.getenv(update.EnvUpdateRequest)
+	updater := update.NewUpdater(current, checker, append([]update.Option{
+		update.WithLogger(logger),
+		update.WithGetenv(a.getenv),
+		update.WithRequestFile(requestFile),
+	}, a.updateOptions...)...)
+	if slices.ContainsFunc(cfg.Users, func(u config.User) bool { return u.Admin }) {
+		if err := updater.Supported(); err != nil {
+			logger.Info("updating from the web UI is unavailable", "reason", err)
+		} else if requestFile != "" {
+			logger.Info("updates from the web UI are installed by the update helper", "request_file", requestFile)
+		}
+	}
+	// The update handler asks for a restart once it has answered.
+	restartc := make(chan update.Result, 1)
+	requestRestart := func(res update.Result) {
+		select {
+		case restartc <- res:
+		default:
+		}
+	}
+	handler := server.New(cfg, homes,
+		server.WithLogger(logger),
+		server.WithShares(shares),
+		server.WithVersion(current),
+		server.WithUpdateChecker(checker),
+		server.WithUpdater(updater, requestRestart),
+	)
 	newServer := func(h http.Handler) *http.Server {
 		return &http.Server{
 			Handler:           h,
@@ -107,14 +177,14 @@ func (a *app) serve(ctx context.Context, args []string) int {
 	if cfg.TLS.Enabled() {
 		cert, err := tls.LoadX509KeyPair(cfg.TLS.CertFile, cfg.TLS.KeyFile)
 		if err != nil {
-			return a.errorf("serve", "load TLS certificate: %v", err)
+			return a.errorf("serve", "load TLS certificate: %v", err), nil
 		}
 		srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 	}
 
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
-		return a.errorf("serve", "%v", err)
+		return a.errorf("serve", "%v", err), nil
 	}
 	// The public listener serves share links only, always over plain HTTP:
 	// it is meant to be reached by a local tunnel daemon.
@@ -124,7 +194,7 @@ func (a *app) serve(ctx context.Context, args []string) int {
 		publicLn, err = net.Listen("tcp", cfg.Public.Listen)
 		if err != nil {
 			_ = ln.Close()
-			return a.errorf("serve", "public listener: %v", err)
+			return a.errorf("serve", "public listener: %v", err), nil
 		}
 		publicSrv = newServer(handler.PublicHandler())
 	}
@@ -164,13 +234,14 @@ func (a *app) serve(ctx context.Context, args []string) int {
 		"tls", cfg.TLS.Enabled(),
 		"data_dir", cfg.DataDir,
 		"config", path,
-		"version", version(),
+		"version", current,
 	)
 	if a.onListen != nil {
 		a.onListen(ln.Addr())
 	}
 
 	code := exitOK
+	var restart *update.Result
 	running := len(servers)
 	select {
 	case err := <-errc:
@@ -178,6 +249,12 @@ func (a *app) serve(ctx context.Context, args []string) int {
 		running--
 		logger.Error("server stopped", "error", err)
 		code = exitError
+	case res := <-restartc:
+		logger.Info("restarting to run the new version", "version", res.Version, "executable", res.Path)
+		restart = &res
+		if a.onRestart != nil {
+			a.onRestart(ctx)
+		}
 	case <-ctx.Done():
 	}
 
@@ -197,10 +274,24 @@ func (a *app) serve(ctx context.Context, args []string) int {
 			code = exitError
 		}
 	}
-	if code == exitOK {
+	// A stop requested at the same time as the restart (select picks either)
+	// or during the shutdown wins over the restart.
+	if restart != nil && ctx.Err() != nil {
+		logStopWins(a.stderr, restart)
+		restart = nil
+	}
+	if code == exitOK && restart == nil {
 		logger.Info("stopped")
 	}
-	return code
+	return code, restart
+}
+
+// logStopWins logs that the installed update res is not started because the
+// process was asked to stop.
+func logStopWins(w io.Writer, res *update.Result) {
+	slog.New(slog.NewTextHandler(w, nil)).Info(
+		"update installed; not restarting because a stop was requested (the new version runs on the next start)",
+		"version", res.Version)
 }
 
 // isLoopback reports whether addr is a TCP address on a loopback interface.

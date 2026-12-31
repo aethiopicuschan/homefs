@@ -29,6 +29,7 @@ func TestFS(t *testing.T) {
 		{name: "i18n module", file: "i18n.js"},
 		{name: "licenses module", file: "licenses.js"},
 		{name: "ui module", file: "ui.js"},
+		{name: "update module", file: "update.js"},
 		{name: "uploads module", file: "uploads.js"},
 		{name: "util module", file: "util.js"},
 		{name: "share page", file: "share.html"},
@@ -244,6 +245,7 @@ func TestScriptsDoNotNameGenericElements(t *testing.T) {
 		{name: "licenses module", file: "licenses.js"},
 		{name: "share script", file: "share.js"},
 		{name: "ui module", file: "ui.js"},
+		{name: "update module", file: "update.js"},
 		{name: "uploads module", file: "uploads.js"},
 	}
 	for _, tt := range tests {

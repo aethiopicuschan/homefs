@@ -47,7 +47,11 @@ async function errorFromResponse(res) {
 	);
 }
 
-async function request(method, url, { params, body, authHandler = true } = {}) {
+async function request(
+	method,
+	url,
+	{ params, body, authHandler = true, signal } = {},
+) {
 	const headers = { ...CSRF_HEADER, Accept: "application/json" };
 	const init = {
 		method,
@@ -55,6 +59,7 @@ async function request(method, url, { params, body, authHandler = true } = {}) {
 		credentials: "same-origin",
 		cache: "no-store",
 	};
+	if (signal) init.signal = signal;
 	if (body !== undefined) {
 		headers["Content-Type"] = "application/json";
 		init.body = JSON.stringify(body);
@@ -63,7 +68,9 @@ async function request(method, url, { params, body, authHandler = true } = {}) {
 	try {
 		res = await fetch(url + query(params), init);
 	} catch (err) {
-		throw new APIError(0, err?.message || "network error");
+		throw new APIError(0, err?.message || "network error", {
+			aborted: Boolean(signal?.aborted),
+		});
 	}
 	if (!res.ok) {
 		const err = await errorFromResponse(res);
@@ -87,9 +94,25 @@ export const logout = () =>
 	request("POST", "api/logout", { body: {}, authHandler: false });
 
 /**
- * GET /api/me -> {username, readOnly, maxUploadSize, publicURL, publicEnabled}.
+ * GET /api/me -> {username, readOnly, admin, selfUpdate,
+ * selfUpdateUnavailable, maxUploadSize, publicURL, publicEnabled}.
  */
 export const me = () => request("GET", "api/me", { authHandler: false });
+
+/**
+ * GET /api/version -> {current, latest}: the running release (or "dev") and
+ * the latest published release ("" if unknown). With quiet, a 401 does not
+ * report the session as expired; signal (an AbortSignal) cancels the request.
+ */
+export const version = ({ quiet = false, signal } = {}) =>
+	request("GET", "api/version", { authHandler: !quiet, signal });
+
+/**
+ * POST /api/update -> 202 {version}; admins only. The server installs the
+ * latest release (or asks its privileged update helper to) and restarts,
+ * which ends every session.
+ */
+export const update = () => request("POST", "api/update", { body: {} });
 
 /**
  * GET /api/licenses -> {modules: [{name, version, license, url, files:

@@ -18,6 +18,7 @@ import (
 	"github.com/aethiopicuschan/homefs/internal/config"
 	"github.com/aethiopicuschan/homefs/internal/share"
 	"github.com/aethiopicuschan/homefs/internal/storage"
+	"github.com/aethiopicuschan/homefs/internal/update"
 	"github.com/aethiopicuschan/homefs/web"
 )
 
@@ -55,9 +56,16 @@ type Server struct {
 	logger      *slog.Logger
 	now         func() time.Time
 	version     string
-	static      fs.FS
-	assets      map[string]asset
-	mux         *http.ServeMux
+	// checker looks up the latest release; nil reports none.
+	checker *update.Checker
+	// updater installs updates; nil means self-update is unavailable.
+	updater Updater
+	// restart is called after an update was installed and the response
+	// was sent.
+	restart func(update.Result)
+	static  fs.FS
+	assets  map[string]asset
+	mux     *http.ServeMux
 
 	shares *share.Store
 	// grants maps the tokens of unlocked password-protected shares to the
@@ -106,13 +114,32 @@ func WithStatic(fsys fs.FS) Option {
 	}
 }
 
-// WithVersion sets the version reported to signed-in users by /api/me.
+// WithVersion sets the version reported to signed-in users by /api/version.
 // The default is "dev".
 func WithVersion(v string) Option {
 	return func(s *Server) {
 		if v != "" {
 			s.version = v
 		}
+	}
+}
+
+// WithUpdateChecker sets the checker that reports the latest release in
+// /api/version. Without it, the latest version is always unknown ("").
+func WithUpdateChecker(c *update.Checker) Option {
+	return func(s *Server) {
+		s.checker = c
+	}
+}
+
+// WithUpdater enables POST /api/update for admins. After an update was
+// installed and the response was flushed, restart is called (from the
+// request goroutine) with the result; it must not block, and is expected to
+// shut the server down gracefully and execute the new binary.
+func WithUpdater(u Updater, restart func(update.Result)) Option {
+	return func(s *Server) {
+		s.updater = u
+		s.restart = restart
 	}
 }
 
@@ -167,6 +194,8 @@ func (s *Server) routes() {
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.HandleFunc("POST /api/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/me", s.authed(s.handleMe))
+	mux.HandleFunc("GET /api/version", s.authed(s.handleVersion))
+	mux.HandleFunc("POST /api/update", s.authed(s.adminOnly(s.handleUpdate)))
 	mux.HandleFunc("GET /api/licenses", s.handleLicenses)
 	mux.HandleFunc("GET /api/list", s.authed(s.handleList))
 	mux.HandleFunc("GET /api/stat", s.authed(s.handleStat))

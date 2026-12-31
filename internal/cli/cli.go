@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/aethiopicuschan/homefs/internal/config"
+	"github.com/aethiopicuschan/homefs/internal/update"
 )
 
 // Exit codes returned by Run.
@@ -39,6 +40,20 @@ type app struct {
 	// onPublicListen, if set, is called with the bound address of the public
 	// listener (before onListen).
 	onPublicListen func(net.Addr)
+	// onRestart, if set, is called with the context of serve once an update
+	// asked for a restart, before the servers shut down.
+	onRestart func(context.Context)
+
+	// exec replaces the process with an updated binary.
+	exec func(path string) error
+	// runCommand runs external commands (systemctl for update -restart).
+	runCommand CommandRunner
+	// versionOverride, if set, replaces the version of the binary for serve.
+	versionOverride string
+	// checkerOptions and updateOptions are appended to the options of the
+	// update checker and updater of serve.
+	checkerOptions []update.CheckerOption
+	updateOptions  []update.Option
 
 	// ctx is the context of the running command.
 	ctx   context.Context
@@ -51,6 +66,8 @@ func newApp(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) strin
 	}
 	a := &app{stdin: stdin, stdout: stdout, stderr: stderr, getenv: getenv, ctx: context.Background()}
 	a.readPassword = a.defaultReadPassword
+	a.exec = execSelf
+	a.runCommand = a.defaultRunCommand
 	return a
 }
 
@@ -81,6 +98,8 @@ func (a *app) run(ctx context.Context, args []string) int {
 		return a.checkConfig(rest)
 	case "user":
 		return a.user(rest)
+	case "update":
+		return a.update(rest)
 	case "version", "-version", "--version":
 		return a.version(rest)
 	}
@@ -105,6 +124,7 @@ Commands:
   user add       Add a user to the configuration file.
   hash-password  Read a password and print its bcrypt hash for [[users]].
   check-config   Load and validate the configuration file.
+  update         Replace this binary with the latest release (Linux only).
   version        Print the version.
   help           Show this help.
 

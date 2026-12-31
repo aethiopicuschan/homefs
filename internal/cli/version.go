@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"runtime/debug"
+
+	"github.com/aethiopicuschan/homefs/internal/update"
 )
 
 // Version is the release version, set at build time with
@@ -15,13 +17,9 @@ func version() string {
 	return resolveVersion(Version, debug.ReadBuildInfo)
 }
 
-var (
-	// releaseVersion matches a Git release tag such as v1.2.3 or v1.2.3-rc.1.
-	releaseVersion = regexp.MustCompile(`^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$`)
-	// pseudoVersion matches the timestamp and commit suffix of a Go
-	// pseudo-version (v0.0.0-20261229042001-e1a9e8b930dd and its variants).
-	pseudoVersion = regexp.MustCompile(`[-.]\d{14}-[0-9a-f]{12}$`)
-)
+// pseudoVersion matches the timestamp and commit suffix of a Go
+// pseudo-version (v0.0.0-20261229042001-e1a9e8b930dd and its variants).
+var pseudoVersion = regexp.MustCompile(`[-.]\d{14}-[0-9a-f]{12}$`)
 
 // resolveVersion returns v when it was set at build time. Otherwise it
 // returns the module version recorded in the build info if that is a release
@@ -36,10 +34,18 @@ func resolveVersion(v string, readBuildInfo func() (*debug.BuildInfo, bool)) str
 	if !ok {
 		return v
 	}
-	if mv := bi.Main.Version; releaseVersion.MatchString(mv) && !pseudoVersion.MatchString(mv) {
+	if mv := bi.Main.Version; update.IsRelease(mv) && !pseudoVersion.MatchString(mv) {
 		return mv
 	}
 	return v
+}
+
+// currentVersion returns the version that serve reports and updates from.
+func (a *app) currentVersion() string {
+	if a.versionOverride != "" {
+		return a.versionOverride
+	}
+	return version()
 }
 
 func (a *app) version(args []string) int {

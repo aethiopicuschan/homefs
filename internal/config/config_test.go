@@ -184,8 +184,10 @@ func TestParse(t *testing.T) {
 				assert.Equal(t, 168*time.Hour, c.SessionTTL.Duration)
 				assert.False(t, c.TrustProxy)
 				assert.False(t, c.TLS.Enabled())
+				assert.True(t, c.CheckUpdates)
 				require.Len(t, c.Users, 1)
 				assert.Equal(t, config.User{Name: "alice", PasswordHash: testHash}, c.Users[0])
+				assert.False(t, c.Users[0].Admin)
 			},
 		},
 		{
@@ -195,10 +197,11 @@ data_dir = "~/files"
 max_upload_size = 1048576
 session_ttl = "24h"
 trust_proxy = true
+check_updates = false
 [tls]
 cert_file = "~/cert.pem"
 key_file = "/etc/key.pem"
-` + users("read_only = true\n[[users]]\nname = \"bob\"\npassword_hash = \"$2b$10$x\"\n"),
+` + users("read_only = true\nadmin = true\n[[users]]\nname = \"bob\"\npassword_hash = \"$2b$10$x\"\nadmin = false\n"),
 			check: func(t *testing.T, c *config.Config) {
 				assert.Equal(t, "127.0.0.1:9000", c.Listen)
 				assert.Equal(t, "/home/a/files", c.DataDir)
@@ -209,8 +212,11 @@ key_file = "/etc/key.pem"
 				assert.Equal(t, "/home/a/cert.pem", c.TLS.CertFile)
 				assert.Equal(t, "/etc/key.pem", c.TLS.KeyFile)
 				require.Len(t, c.Users, 2)
+				assert.False(t, c.CheckUpdates)
 				assert.True(t, c.Users[0].ReadOnly)
+				assert.True(t, c.Users[0].Admin)
 				assert.False(t, c.Users[1].ReadOnly)
+				assert.False(t, c.Users[1].Admin)
 				u, ok := c.User("bob")
 				assert.True(t, ok)
 				assert.Equal(t, "bob", u.Name)
@@ -255,7 +261,16 @@ key_file = "/etc/key.pem"
 		{name: "missing data dir", input: users(""), wantErr: "data_dir is required"},
 		{name: "no users", input: "data_dir = \"/d\"\n", wantErr: "at least one"},
 		{name: "unknown key", input: "data_dir = \"/d\"\nfoo = 1\n" + users(""), wantErr: "unknown config key(s): foo"},
-		{name: "unknown nested key", input: "data_dir = \"/d\"\n" + users("admin = true\n"), wantErr: "users.admin"},
+		{
+			name:  "check updates explicitly on",
+			input: "data_dir = \"/d\"\ncheck_updates = true\n" + users(""),
+			check: func(t *testing.T, c *config.Config) {
+				assert.True(t, c.CheckUpdates)
+			},
+		},
+		{name: "unknown nested key", input: "data_dir = \"/d\"\n" + users("superuser = true\n"), wantErr: "users.superuser"},
+		{name: "check updates wrong type", input: "data_dir = \"/d\"\ncheck_updates = \"no\"\n" + users(""), wantErr: "parse config"},
+		{name: "admin wrong type", input: "data_dir = \"/d\"\n" + users("admin = 1\n"), wantErr: "parse config"},
 		{name: "syntax error", input: "data_dir = ", wantErr: "parse config"},
 		{name: "bad duration", input: "data_dir = \"/d\"\nsession_ttl = \"1 day\"\n" + users(""), wantErr: "invalid duration"},
 		{name: "zero duration", input: "data_dir = \"/d\"\nsession_ttl = \"0s\"\n" + users(""), wantErr: "session_ttl must be positive"},
@@ -535,6 +550,9 @@ func TestExample(t *testing.T) {
 			require.Len(t, c.Users, 1)
 			assert.Equal(t, tt.user, c.Users[0].Name)
 			assert.Equal(t, testHash, c.Users[0].PasswordHash)
+			assert.True(t, c.Users[0].Admin, "the first user is an admin")
+			assert.True(t, c.CheckUpdates)
+			assert.Contains(t, out, "\ncheck_updates = true\n")
 		})
 	}
 }

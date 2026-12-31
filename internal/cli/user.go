@@ -52,6 +52,7 @@ func (a *app) userAdd(args []string) int {
 		"The file keeps its comments, mode and owner. Restart homefs to apply the change.")
 	cfgFlag := fs.String("config", "", "configuration `file` (default: first existing file of the search path)")
 	readOnly := fs.Bool("read-only", false, "the user can browse and download, but not change anything")
+	admin := fs.Bool("admin", false, "the user can update HomeFS from the web UI")
 	home := fs.String("home", "", "home `directory` below data_dir holding the user's files (default: the user name); "+
 		"users with the same home share their files")
 	if err := fs.Parse(args); err != nil {
@@ -104,7 +105,7 @@ func (a *app) userAdd(args []string) int {
 	}
 	// Dry run with a placeholder hash, so that a file the entry cannot be
 	// appended to is reported before the password is asked for.
-	dry := config.User{Name: name, PasswordHash: placeholderHash, ReadOnly: *readOnly, Home: *home}
+	dry := config.User{Name: name, PasswordHash: placeholderHash, ReadOnly: *readOnly, Home: *home, Admin: *admin}
 	if _, err := config.AppendUser(data, dry, a.getenv); err != nil {
 		return a.errorf(cmd, "%s: %v", path, err)
 	}
@@ -117,7 +118,7 @@ func (a *app) userAdd(args []string) int {
 	if err != nil {
 		return a.errorf(cmd, "%v", err)
 	}
-	out, err := config.AppendUser(data, config.User{Name: name, PasswordHash: hash, ReadOnly: *readOnly, Home: *home}, a.getenv)
+	out, err := config.AppendUser(data, config.User{Name: name, PasswordHash: hash, ReadOnly: *readOnly, Home: *home, Admin: *admin}, a.getenv)
 	if err != nil {
 		return a.errorf(cmd, "%s: %v", path, err)
 	}

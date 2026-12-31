@@ -3,6 +3,7 @@ package server_test
 import (
 	"archive/zip"
 	"bytes"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -24,6 +25,7 @@ import (
 	"github.com/aethiopicuschan/homefs/internal/config"
 	"github.com/aethiopicuschan/homefs/internal/server"
 	"github.com/aethiopicuschan/homefs/internal/storage"
+	"github.com/aethiopicuschan/homefs/internal/update"
 )
 
 func sessionCookie(resp *response) *http.Cookie {
@@ -861,28 +863,55 @@ func TestMissingHomeStorage(t *testing.T) {
 	}
 }
 
-func TestMeVersion(t *testing.T) {
+func TestMeAdmin(t *testing.T) {
 	t.Parallel()
+	unsupported := fmt.Errorf("%w: only Linux binaries are published (this is darwin)", update.ErrUnsupported)
 	tests := []struct {
 		name string
-		opts []server.Option
-		want string
+		// updater is nil for a server without WithUpdater.
+		updater         *fakeUpdater
+		modify          func(*config.Config)
+		login           func(e *testEnv) *client
+		wantAdmin       bool
+		wantSelfUpdate  bool
+		wantUnavailable string
 	}{
-		{name: "default", want: "dev"},
-		{name: "release tag", opts: []server.Option{server.WithVersion("v1.2.3")}, want: "v1.2.3"},
-		{name: "empty keeps default", opts: []server.Option{server.WithVersion("")}, want: "dev"},
+		{name: "not an admin", updater: &fakeUpdater{}, login: (*testEnv).writer},
+		{name: "not an admin, unsupported", updater: &fakeUpdater{supported: unsupported}, login: (*testEnv).writer},
+		{name: "admin", updater: &fakeUpdater{}, modify: makeAdmin, login: (*testEnv).writer, wantAdmin: true, wantSelfUpdate: true},
+		{name: "read-only admin", updater: &fakeUpdater{}, modify: makeReaderAdmin, login: (*testEnv).reader, wantAdmin: true, wantSelfUpdate: true},
+		{
+			name: "admin, unsupported", updater: &fakeUpdater{supported: unsupported}, modify: makeAdmin, login: (*testEnv).writer,
+			wantAdmin: true, wantUnavailable: unsupported.Error(),
+		},
+		{
+			name: "admin without updater", modify: makeAdmin, login: (*testEnv).writer,
+			wantAdmin: true, wantUnavailable: "self-update is not supported: not enabled on this server",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			e := newEnvWithOptions(t, tt.opts)
-			resp := e.reader().get("/api/me")
-			require.Equal(t, http.StatusOK, resp.StatusCode)
-			var me struct {
-				Version string `json:"version"`
+			opts := []server.Option{server.WithVersion("v1.2.3")}
+			if tt.updater != nil {
+				opts = append(opts, server.WithUpdater(tt.updater, nil))
 			}
+			var modify []func(*config.Config)
+			if tt.modify != nil {
+				modify = append(modify, tt.modify)
+			}
+			e := newEnvWithOptions(t, opts, modify...)
+			resp := tt.login(e).get("/api/me")
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			var me map[string]any
 			require.NoError(t, resp.json(&me))
-			assert.Equal(t, tt.want, me.Version)
+			assert.NotContains(t, me, "version", "the version moved to /api/version")
+			assert.Equal(t, tt.wantAdmin, me["admin"])
+			assert.Equal(t, tt.wantSelfUpdate, me["selfUpdate"])
+			assert.Equal(t, tt.wantUnavailable, me["selfUpdateUnavailable"])
+			if tt.updater != nil {
+				assert.Zero(t, tt.updater.updateCalls())
+			}
 		})
 	}
 }

@@ -104,6 +104,27 @@ func TestUserAdd(t *testing.T) {
 			vars:     func(home, _ string) map[string]string { return map[string]string{"HOME": home} },
 			wantUser: config.User{Name: "viewer", ReadOnly: true, Home: "alice"},
 		},
+		{
+			name:     "admin",
+			mode:     0o600,
+			args:     func(string) []string { return []string{"-admin", "root"} },
+			vars:     func(home, _ string) map[string]string { return map[string]string{"HOME": home} },
+			wantUser: config.User{Name: "root", Admin: true},
+		},
+		{
+			name:     "read-only admin",
+			mode:     0o600,
+			args:     func(string) []string { return []string{"-read-only", "-admin=true", "ops"} },
+			vars:     func(home, _ string) map[string]string { return map[string]string{"HOME": home} },
+			wantUser: config.User{Name: "ops", ReadOnly: true, Admin: true},
+		},
+		{
+			name:     "admin false",
+			mode:     0o600,
+			args:     func(string) []string { return []string{"-admin=false", "erin"} },
+			vars:     func(home, _ string) map[string]string { return map[string]string{"HOME": home} },
+			wantUser: config.User{Name: "erin"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -162,6 +183,10 @@ func TestUserAdd(t *testing.T) {
 			assert.Equal(t, tt.wantUser.Name, got.Name)
 			assert.Equal(t, tt.wantUser.ReadOnly, got.ReadOnly)
 			assert.Equal(t, tt.wantUser.Home, got.Home)
+			assert.Equal(t, tt.wantUser.Admin, got.Admin)
+			if !tt.wantUser.Admin {
+				assert.NotContains(t, string(data)[len(content):], "admin =", "admin is written only when set")
+			}
 			if tt.wantUser.Home == "" {
 				assert.NotContains(t, string(data)[len(content):], "home =", "home is written only when set")
 			}
@@ -174,6 +199,9 @@ func TestUserAdd(t *testing.T) {
 			mode := "read-write"
 			if tt.wantUser.ReadOnly {
 				mode = "read-only"
+			}
+			if tt.wantUser.Admin {
+				mode += ", admin"
 			}
 			assert.Contains(t, check.stdout, "- "+tt.wantUser.Name+" ("+mode+", home: "+tt.wantUser.HomeDir()+")\n")
 		})
@@ -350,15 +378,15 @@ func TestUserAddErrors(t *testing.T) {
 		},
 		{
 			name:       "unknown flag",
-			args:       []string{"user", "add", "-admin", "bob"},
+			args:       []string{"user", "add", "-superuser", "bob"},
 			wantCode:   2,
-			wantStderr: []string{"flag provided but not defined: -admin"},
+			wantStderr: []string{"flag provided but not defined: -superuser"},
 		},
 		{
 			name:       "add help",
 			args:       []string{"user", "add", "-h"},
 			wantCode:   0,
-			wantStderr: []string{"Usage: homefs user add [flags] <name>", "-read-only", "-config", "-home"},
+			wantStderr: []string{"Usage: homefs user add [flags] <name>", "-read-only", "-admin", "-config", "-home"},
 		},
 		{
 			name:       "missing subcommand",

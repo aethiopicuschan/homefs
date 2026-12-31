@@ -439,6 +439,37 @@ input[type="checkbox"] {
 	margin-left: -0.6rem;
 }
 
+.update-pill {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	gap: 0.3rem;
+	flex: none;
+	min-height: 28px;
+	margin-left: -0.5rem;
+	padding: 0.15rem 0.6rem 0.15rem 0.45rem;
+	border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+	border-radius: 999px;
+	background: var(--accent-soft);
+	color: var(--accent);
+	font: inherit;
+	font-size: 0.78rem;
+	font-weight: 600;
+	line-height: 1.2;
+	white-space: nowrap;
+	cursor: pointer;
+}
+.update-pill:hover {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: var(--accent-contrast);
+}
+.update-pill .icon {
+	width: 14px;
+	height: 14px;
+	stroke-width: 2.2;
+}
+
 .search {
 	position: relative;
 	flex: 1;
@@ -1626,6 +1657,78 @@ select.input {
 	color: var(--danger);
 }
 
+/* Update dialog */
+
+.update-link-line {
+	margin: 0 0 0.75rem;
+}
+.update-link {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.3rem;
+	max-width: 100%;
+	border-radius: 4px;
+	overflow-wrap: anywhere;
+	text-decoration: none;
+}
+.update-link:hover {
+	text-decoration: underline;
+}
+.update-link .icon {
+	width: 14px;
+	height: 14px;
+	flex: none;
+}
+.update-note {
+	margin: 0 0 0.75rem;
+	color: var(--muted);
+	font-size: 0.9rem;
+}
+.update-command {
+	margin: 0 0 0.75rem;
+	padding: 0.5rem 0.7rem;
+	overflow-x: auto;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--surface-2);
+	color: var(--text);
+	font-family: var(--mono);
+	font-size: 0.8rem;
+}
+.update-reason {
+	margin: 0 0 0.75rem;
+	color: var(--muted);
+	font-size: 0.8rem;
+	overflow-wrap: anywhere;
+}
+.update-status {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+	margin: 0 0 0.5rem;
+	padding: 0.6rem 0.75rem;
+	border-radius: var(--radius-sm);
+	background: var(--surface-2);
+	font-size: 0.9rem;
+}
+/* Kept in the accessibility tree while empty: it is a live region. */
+.update-status:empty {
+	margin: 0;
+	padding: 0;
+}
+.update-status.is-error {
+	background: var(--danger-soft);
+	color: var(--danger);
+}
+.update-status > span:not(.spinner) {
+	flex: 1;
+	min-width: 12rem;
+}
+.update-status .icon {
+	flex: none;
+}
+
 /* Open source licenses */
 
 .dialog-licenses {
@@ -2008,6 +2111,21 @@ select.input {
 	.crumb {
 		max-width: 18ch;
 	}
+	/* Icon only, so that the first row of the top bar does not wrap. */
+	.update-pill {
+		padding: 0;
+		width: 28px;
+		justify-content: center;
+	}
+	/* Visually hidden, but still the button's accessible name. */
+	.update-pill-text {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		margin: -1px;
+		overflow: hidden;
+		clip: rect(0 0 0 0);
+	}
 }
 
 @media (max-width: 420px) {
@@ -2016,6 +2134,9 @@ select.input {
 		display: none;
 	}
 	.brand-info {
+		margin-left: -0.35rem;
+	}
+	.update-pill {
 		margin-left: -0.35rem;
 	}
 	.dialog-licenses {

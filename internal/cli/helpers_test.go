@@ -1,12 +1,19 @@
 package cli_test
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -86,4 +93,49 @@ name = "guest"
 password_hash = "` + testHash() + `"
 read_only = true
 `
+}
+
+// fakeRelease serves a GitHub API "latest release" answer for tag and the
+// release assets of a linux/amd64 binary that is a shell script printing
+// "homefs <tag>". It returns the URLs of the API and the downloads and a
+// counter of all requests.
+func fakeRelease(t *testing.T, tag string) (apiURL, downloadURL string, requests *atomic.Int64) {
+	t.Helper()
+	return fakeReleases(t, tag, tag)
+}
+
+// fakeReleases is like fakeRelease, with latest as the latest release and
+// assets for each of tags.
+func fakeReleases(t *testing.T, latest string, tags ...string) (apiURL, downloadURL string, requests *atomic.Int64) {
+	t.Helper()
+	files := map[string][]byte{
+		"/releases/latest": fmt.Appendf(nil, `{"tag_name":%q}`, latest),
+	}
+	for _, tag := range tags {
+		name := "homefs_" + tag + "_linux_amd64"
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(zw)
+		script := "#!/bin/sh\necho \"homefs " + tag + "\"\n"
+		require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(script))}))
+		_, err := tw.Write([]byte(script))
+		require.NoError(t, err)
+		require.NoError(t, tw.Close())
+		require.NoError(t, zw.Close())
+		archive := buf.Bytes()
+		files["/download/"+tag+"/"+name+".tar.gz"] = archive
+		files["/download/"+tag+"/checksums.txt"] = fmt.Appendf(nil, "%x  %s.tar.gz\n", sha256.Sum256(archive), name)
+	}
+	requests = new(atomic.Int64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		b, ok := files[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(b)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/releases/latest", srv.URL + "/download", requests
 }

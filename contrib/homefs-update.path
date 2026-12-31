@@ -1,0 +1,11 @@
+[Unit]
+Description=Watch for HomeFS update requests from the web UI
+Documentation=https://github.com/aethiopicuschan/homefs
+
+[Path]
+# Written by homefs.service when an admin clicks "Update now".
+PathExists=/var/lib/homefs/.homefs-update-request
+Unit=homefs-update.service
+
+[Install]
+WantedBy=paths.target

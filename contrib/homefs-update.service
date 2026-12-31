@@ -1,0 +1,43 @@
+[Unit]
+Description=Install a HomeFS update requested from the web UI
+Documentation=https://github.com/aethiopicuschan/homefs
+After=network-online.target
+Wants=network-online.target
+
+# Started by homefs-update.path. Runs as root: it removes the request,
+# refuses it unless it names the latest release on GitHub (looked up here)
+# and that is newer than the installed version, downloads the release,
+# verifies its checksum, replaces /usr/local/bin/homefs and restarts
+# homefs.service. The request only asks for the update; what gets
+# installed is decided by GitHub's latest release.
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/homefs update -request /var/lib/homefs/.homefs-update-request -restart homefs.service
+# The download may be slow; the archive download alone may take 10 minutes.
+TimeoutStartSec=15min
+
+# Hardening. Writable: the binary's directory and the request's directory.
+# Network access is needed for GitHub and AF_UNIX for systemctl.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/usr/local/bin /var/lib/homefs
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# Keep the owner and mode of the binary, and remove the request in the
+# directory owned by the homefs user.
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
+UMask=0022

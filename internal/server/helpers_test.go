@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +27,7 @@ import (
 	"github.com/aethiopicuschan/homefs/internal/server"
 	"github.com/aethiopicuschan/homefs/internal/share"
 	"github.com/aethiopicuschan/homefs/internal/storage"
+	"github.com/aethiopicuschan/homefs/internal/update"
 )
 
 const (
@@ -414,4 +417,64 @@ func shareCookie(resp *response) *http.Cookie {
 // chtimes sets the modification time of a file below the writer's home.
 func chtimes(e *testEnv, rel string, mod time.Time) error {
 	return os.Chtimes(filepath.Join(e.dir, filepath.FromSlash(rel)), mod, mod)
+}
+
+// fakeUpdater is a server.Updater with canned answers.
+type fakeUpdater struct {
+	mu        sync.Mutex
+	supported error
+	result    update.Result
+	err       error
+	calls     int
+}
+
+func (f *fakeUpdater) Supported() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.supported
+}
+
+func (f *fakeUpdater) Update(context.Context) (update.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	return f.result, f.err
+}
+
+func (f *fakeUpdater) updateCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+// makeAdmin turns the writer into an admin.
+func makeAdmin(c *config.Config) {
+	for i := range c.Users {
+		if c.Users[i].Name == writerName {
+			c.Users[i].Admin = true
+		}
+	}
+}
+
+// makeReaderAdmin turns the read-only reader into an admin.
+func makeReaderAdmin(c *config.Config) {
+	for i := range c.Users {
+		if c.Users[i].Name == readerName {
+			c.Users[i].Admin = true
+		}
+	}
+}
+
+// releaseAPI serves a GitHub "latest release" response with status and body
+// and counts the requests.
+func releaseAPI(t *testing.T, status int, body string) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	var n atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n.Add(1)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &n
 }
