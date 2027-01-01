@@ -111,7 +111,17 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, u)
+	items, err := st.TrashList()
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, usageResponse{
+		Usage:      u,
+		Low:        u.Low(),
+		TrashItems: len(items),
+		TrashSize:  trashSize(items),
+	})
 }
 
 func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request) {
@@ -178,14 +188,30 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		}
 		names = append(names, name)
 	}
+	// With the trash, the response lists the trashed items so that the UI
+	// can undo the deletion.
+	trashed := make([]storage.TrashItem, 0, len(names))
 	for _, name := range pruneNested(names) {
-		if err := st.Remove(name); err != nil {
+		if s.cfg.Trash.Enabled {
+			it, err := st.Trash(name, s.now())
+			if err != nil {
+				s.fail(w, r, err)
+				return
+			}
+			trashed = append(trashed, it)
+		} else if err := st.Remove(name); err != nil {
 			s.fail(w, r, err)
 			return
 		}
+		// Share links end with the deletion, also when the item is
+		// restored later.
 		s.sharesChanged(r, s.shares.Removed(currentUser(r).HomeDir(), name))
 	}
-	w.WriteHeader(http.StatusNoContent)
+	if !s.cfg.Trash.Enabled {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeJSON(w, http.StatusOK, trashItemsResponse{Items: trashed})
 }
 
 // pruneNested sorts and deduplicates names and drops every name that lies

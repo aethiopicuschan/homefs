@@ -106,6 +106,7 @@ The web UI shows when a new release is available, but a container cannot update 
 - Download files (with HTTP Range support for resuming and seeking) and download folders as a streamed ZIP archive.
 - Preview images, videos, audio, PDFs and text files in the browser.
 - Create folders, rename, move and delete files, and search file names recursively.
+- A [trash](#trash): deleted files can be restored (also with "Undo" right after deleting) until they are deleted for good after 30 days (configurable), and the web UI warns when the disk is nearly full while the trash holds files.
 - Disk usage display.
 - A notice in the web UI when a new release is published, and for admins an "Update now" button that installs it (see [Updating](#updating)).
 - Share links for single files, with optional expiry, password and download limit. A separate public-only listener lets you share them over the Internet through Cloudflare Tunnel or Tailscale Funnel without exposing HomeFS itself.
@@ -233,6 +234,11 @@ trust_proxy = true                # default false
 url = "redis://localhost:6379/0" # default "": sessions are kept in memory
 key_prefix = "homefs:"           # default "homefs:"
 
+# Deleted files go to the trash. See "Trash".
+[trash]
+enabled = true      # default true; false deletes files immediately
+retention_days = 30 # default 30; 0 keeps items until the trash is emptied
+
 # At least one user is required. Add users with `homefs user add <name>`,
 # or generate hashes with `homefs hash-password` and edit the file by hand.
 [[users]]
@@ -274,6 +280,24 @@ Wants=redis-server.service
 ```
 
 (The unit is called `redis.service` or `valkey.service` on some distributions.)
+
+### Trash
+
+Deleting files or folders in the web UI moves them to the trash of the home (the "Trash" button in the header). From there they can be restored to where they were, deleted permanently one by one, or all at once with "Empty trash". Right after deleting, the notification offers "Undo".
+
+```toml
+[trash]
+enabled = true      # false: deleting removes files immediately
+retention_days = 30 # items are deleted for good after this many days; 0 keeps them until the trash is emptied
+```
+
+- The trash is the hidden directory `<home>/.homefs-trash`, one entry per deleted item. Moving a file there is a rename on the same file system, so it is instant even for large folders, but the space is only freed when the item leaves the trash. It is never listed, searched, downloaded or shared.
+- Items whose `retention_days` have passed are deleted at startup and then hourly. Changing `retention_days` applies to the items already in the trash, too.
+- Users who share a home share its trash; read-only users can look at it, but not restore or delete anything.
+- Restoring recreates missing parent folders. An item is not restored over something that has been created at its path in the meantime: rename or move that first.
+- Share links of a deleted file end when it is moved to the trash, and stay ended after a restore.
+- When more than 90% of the disk is used while the trash holds files, the web UI shows a warning with the size of the trash and a button to open it, and HomeFS logs a warning once.
+- With `enabled = false`, items that are in the trash already stay there and can still be managed in the web UI, and are still deleted after `retention_days`.
 
 ## Users and their files
 
@@ -337,7 +361,7 @@ Details:
 - The share page shows the file name, size, date, expiry and remaining downloads, a download button, and a preview for images, videos, audio, PDFs and text files. With a download limit, the preview is only loaded when the visitor asks for it, because it counts as a download (videos and audio only once playback starts); the page then re-reads the remaining downloads from the server.
 - **What counts as a download**: every request for the file from its first byte (no `Range` header, or a range starting at byte 0). On links without a download limit, resuming (a range starting later) is never counted. On links with a limit, every counted download gives the browser a resume cookie (`homefs_resume`, valid for 24 hours, only for that link); requests for a later range are free only with that cookie, and count like a full download without it, so ranges cannot be used to get around the limit. Browsers and download managers that resume a download send the cookie; command-line tools such as `curl -C -` do not, and their resumption counts. A link that has reached its limit still accepts resumptions with the cookie for 24 hours, so the last download can be finished; revoke the link to stop that. An expired link accepts nothing. What remains possible: a visitor holding a resume cookie can fetch the rest of the file again as often as they like during those 24 hours (they already have the file anyway), and some browsers fetch videos in several requests that start at byte 0, so playing a video on a limited link can use up more than one download.
 - Download counts of links with a limit are saved before the download starts. Counts of links without a limit are only informational and are saved in batches (within 30 seconds, and when HomeFS stops), so a crash can lose the most recent ones.
-- Links follow their file when it (or a folder above it) is renamed or moved in HomeFS. Deleting the file deletes its links. Files changed outside HomeFS are not tracked: a link to a path that no longer exists stops working.
+- Links follow their file when it (or a folder above it) is renamed or moved in HomeFS. Deleting the file (also to the [trash](#trash)) deletes its links. Files changed outside HomeFS are not tracked: a link to a path that no longer exists stops working.
 - Unknown, revoked, expired and used-up links, and links whose file is gone, all get the same "link not available" answer.
 - Links are stored in `<data_dir>/.homefs-shares.json` (mode `0600`; `homefs check-config` prints the path). It contains the link IDs in plain text and bcrypt hashes of the passwords: anyone who can read it can download the shared files, so keep it private, and include it in backups if the links should survive a restore. Restarting HomeFS keeps the links, but unlocked password links have to be unlocked again.
 

@@ -59,6 +59,14 @@ func (a *app) checkConfig(args []string) int {
 	} else {
 		fmt.Fprintf(w, "  redis:           disabled (sessions are kept in memory)\n")
 	}
+	switch {
+	case !cfg.Trash.Enabled:
+		fmt.Fprintf(w, "  trash:           disabled (deleted files are removed immediately)\n")
+	case cfg.Trash.RetentionDays == 0:
+		fmt.Fprintf(w, "  trash:           enabled (items are kept until the trash is emptied)\n")
+	default:
+		fmt.Fprintf(w, "  trash:           enabled (items are deleted after %d days)\n", cfg.Trash.RetentionDays)
+	}
 	fmt.Fprintf(w, "  shares:          %s\n", filepath.Join(cfg.DataDir, share.FileName))
 	fmt.Fprintf(w, "  users:           %d\n", len(cfg.Users))
 	for _, u := range cfg.Users {

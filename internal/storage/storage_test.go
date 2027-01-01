@@ -25,6 +25,7 @@ func TestReservedPrefix(t *testing.T) {
 		// Names reserved for homes (see config.ValidateHome) must cover every
 		// internal name, so that no home can look like a temporary file.
 		{name: "temp files", prefix: storage.TempPrefix},
+		{name: "trash", prefix: storage.TrashDir},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -67,6 +68,9 @@ func TestClean(t *testing.T) {
 		{name: "path too long", in: strings.Repeat("ab/", 2000), wantErr: storage.ErrInvalidPath},
 		{name: "temp prefix", in: "a/" + storage.TempPrefix + "123", wantErr: storage.ErrInvalidPath},
 		{name: "temp prefix only part of name", in: "x" + storage.TempPrefix, want: "x" + storage.TempPrefix},
+		{name: "trash", in: storage.TrashDir, wantErr: storage.ErrInvalidPath},
+		{name: "inside the trash", in: "/" + storage.TrashDir + "/x/item", wantErr: storage.ErrInvalidPath},
+		{name: "trash name only part of name", in: storage.TrashDir + "-x", want: storage.TrashDir + "-x"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -792,6 +796,28 @@ func TestSpecialFiles(t *testing.T) {
 				return
 			}
 			assert.NoError(t, err)
+		})
+	}
+}
+
+func TestUsageLow(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		u    storage.Usage
+		want bool
+	}{
+		{name: "unknown capacity", u: storage.Usage{}},
+		{name: "empty", u: storage.Usage{Total: 100, Free: 100}},
+		{name: "exactly at the limit", u: storage.Usage{Total: 100, Used: 90, Free: 10}},
+		{name: "above the limit", u: storage.Usage{Total: 100, Used: 91, Free: 9}, want: true},
+		{name: "full", u: storage.Usage{Total: 100, Used: 100}, want: true},
+		{name: "large disk", u: storage.Usage{Total: 1 << 62, Used: 1<<62 - 1<<40}, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, tt.u.Low())
 		})
 	}
 }

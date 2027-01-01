@@ -113,6 +113,7 @@ const ICONS = {
 		"M21 12H9",
 	],
 	close: ["M6 6l12 12", "M18 6 6 18"],
+	restore: ["M9 14 4 9l5-5", "M4 9h11a5 5 0 0 1 0 10h-3"],
 	chevronLeft: ["M15 18l-6-6 6-6"],
 	chevronRight: ["M9 18l6-6-6-6"],
 	chevronDown: ["M6 9l6 6 6-6"],

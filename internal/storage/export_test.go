@@ -1,7 +1,13 @@
 package storage
 
 // Exported aliases of unexported identifiers for the external test package.
-const TempPrefix = tempPrefix
+const (
+	TempPrefix = tempPrefix
+	TrashDir   = trashDir
+	// BrokenTrashAge is the age after which incomplete trash entries are
+	// removed.
+	BrokenTrashAge = brokenTrashAge
+)
 
 var (
 	MapErr       = mapErr

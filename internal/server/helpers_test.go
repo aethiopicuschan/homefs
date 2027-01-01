@@ -594,3 +594,50 @@ func (l *downLimiter) Reset(ctx context.Context, key string) error {
 	}
 	return l.l.Reset(ctx, key)
 }
+
+// withTrash enables the trash, keeping items for days days (0: forever).
+func withTrash(days int) func(*config.Config) {
+	return func(c *config.Config) {
+		c.Trash = config.TrashConfig{Enabled: true, RetentionDays: days}
+	}
+}
+
+// trashView is the JSON shape of GET /api/trash.
+type trashView struct {
+	Enabled       bool                `json:"enabled"`
+	RetentionDays int                 `json:"retentionDays"`
+	Items         []storage.TrashItem `json:"items"`
+	Size          int64               `json:"size"`
+}
+
+// trash returns the trash visible to c.
+func (c *client) trash() trashView {
+	c.e.t.Helper()
+	resp := c.get("/api/trash")
+	require.Equal(c.e.t, http.StatusOK, resp.StatusCode, string(resp.body))
+	var v trashView
+	require.NoError(c.e.t, resp.json(&v))
+	return v
+}
+
+// trashItems deletes paths through the API (with the trash enabled) and
+// returns the trashed items.
+func (c *client) trashItems(paths ...string) []storage.TrashItem {
+	c.e.t.Helper()
+	resp := c.postJSON("/api/delete", map[string]any{"paths": paths})
+	require.Equal(c.e.t, http.StatusOK, resp.StatusCode, string(resp.body))
+	var v struct {
+		Items []storage.TrashItem `json:"items"`
+	}
+	require.NoError(c.e.t, resp.json(&v))
+	return v.Items
+}
+
+// trashIDs returns the IDs of items.
+func trashIDs(items []storage.TrashItem) []string {
+	ids := make([]string, 0, len(items))
+	for _, it := range items {
+		ids = append(ids, it.ID)
+	}
+	return ids
+}

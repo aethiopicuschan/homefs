@@ -21,6 +21,11 @@ const (
 	DefaultListen = ":8080"
 	// DefaultSessionTTL is the session lifetime used when none is configured.
 	DefaultSessionTTL = 7 * 24 * time.Hour
+	// DefaultTrashRetentionDays is the number of days items stay in the
+	// trash when none is configured.
+	DefaultTrashRetentionDays = 30
+	// maxTrashRetentionDays bounds trash.retention_days (100 years).
+	maxTrashRetentionDays = 36500
 	// EnvConfig is the environment variable that overrides the config path.
 	EnvConfig = "HOMEFS_CONFIG"
 	// SystemConfigPath is the system-wide config file location.
@@ -225,7 +230,25 @@ type Config struct {
 	TLS          TLSConfig    `toml:"tls"`
 	Public       PublicConfig `toml:"public"`
 	Redis        RedisConfig  `toml:"redis"`
+	Trash        TrashConfig  `toml:"trash"`
 	Users        []User       `toml:"users"`
+}
+
+// TrashConfig controls the trash.
+type TrashConfig struct {
+	// Enabled moves deleted files to the trash (default true). When false,
+	// deleting removes files immediately.
+	Enabled bool `toml:"enabled"`
+	// RetentionDays is the number of days after which trashed items are
+	// deleted for good (default 30). 0 keeps them until they are deleted or
+	// the trash is emptied by hand.
+	RetentionDays int `toml:"retention_days"`
+}
+
+// Retention returns how long items stay in the trash, or 0 if they are
+// kept until deleted by hand.
+func (t TrashConfig) Retention() time.Duration {
+	return time.Duration(t.RetentionDays) * 24 * time.Hour
 }
 
 // User returns the user with the given name.
@@ -266,6 +289,9 @@ func (c *Config) Validate() error {
 	}
 	if err := validateRedis(c.Redis); err != nil {
 		errs = append(errs, err)
+	}
+	if c.Trash.RetentionDays < 0 || c.Trash.RetentionDays > maxTrashRetentionDays {
+		errs = append(errs, fmt.Errorf("trash.retention_days must be between 0 (keep until emptied) and %d", maxTrashRetentionDays))
 	}
 	if len(c.Users) == 0 {
 		errs = append(errs, errors.New("at least one [[users]] entry is required"))
@@ -382,6 +408,12 @@ func Parse(data []byte, getenv func(string) string) (*Config, error) {
 	if !md.IsDefined("check_updates") {
 		cfg.CheckUpdates = true
 	}
+	if !md.IsDefined("trash", "enabled") {
+		cfg.Trash.Enabled = true
+	}
+	if !md.IsDefined("trash", "retention_days") {
+		cfg.Trash.RetentionDays = DefaultTrashRetentionDays
+	}
 	if cfg.DataDir != "" {
 		if cfg.DataDir, err = ExpandPath(cfg.DataDir, getenv); err != nil {
 			return nil, fmt.Errorf("data_dir: %w", err)
@@ -481,6 +513,13 @@ check_updates = true
 # [redis]
 # url = "redis://localhost:6379/0" # rediss:// for TLS, or unix:///run/redis/redis.sock
 # key_prefix = "homefs:"
+
+# Deleted files go to the trash, from where they can be restored. Items are
+# deleted for good after retention_days days (0 keeps them until the trash
+# is emptied by hand). enabled = false deletes files immediately instead.
+# [trash]
+# enabled = true
+# retention_days = 30
 
 # Users allowed to log in. Generate hashes with ` + "`homefs hash-password`" + `.
 [[users]]

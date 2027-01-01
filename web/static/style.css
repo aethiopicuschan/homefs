@@ -1976,6 +1976,122 @@ select.input {
 	flex: 1;
 }
 
+/* Trash */
+
+.dialog-trash {
+	width: min(680px, calc(100vw - 2rem));
+}
+.dialog-trash .dialog-body {
+	padding-bottom: 0.5rem;
+}
+.trash-hint {
+	margin: 0 0 0.75rem;
+	color: var(--muted);
+	font-size: 0.88rem;
+}
+.trash-list {
+	display: grid;
+	gap: 0.5rem;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.trash-list:focus {
+	outline: none;
+	box-shadow: none;
+}
+.trash-item {
+	display: grid;
+	gap: 0.4rem;
+	padding: 0.7rem 0.85rem;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--surface);
+}
+.trash-item-head {
+	display: flex;
+	align-items: center;
+	gap: 0.45rem;
+	min-width: 0;
+	font-weight: 600;
+}
+.trash-item-head .icon {
+	flex: none;
+	color: var(--muted);
+}
+.trash-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.trash-meta {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.15rem 1rem;
+	color: var(--muted);
+	font-size: 0.84rem;
+}
+.trash-from {
+	overflow-wrap: anywhere;
+}
+.trash-item-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+}
+.trash-empty {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 0.35rem;
+	padding: 2rem 1rem;
+	color: var(--muted);
+	text-align: center;
+}
+.trash-empty.error {
+	color: var(--danger);
+}
+.dialog-trash .dialog-actions {
+	align-items: center;
+}
+.trash-summary {
+	margin-right: auto;
+	color: var(--muted);
+	font-size: 0.88rem;
+}
+
+/* Low space banner */
+
+.space-banner {
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	margin: 0 var(--pad-r) 0.5rem var(--pad-l);
+	padding: 0.45rem 0.45rem 0.45rem 0.85rem;
+	border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border));
+	border-radius: var(--radius-sm);
+	background: color-mix(in srgb, var(--warn) 8%, var(--surface));
+}
+.space-banner-icon {
+	flex: none;
+	color: var(--warn);
+}
+.space-info {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.space-banner .btn,
+.space-banner .icon-btn {
+	flex: none;
+}
+
+/* Toast actions */
+
+.toast-action {
+	flex: none;
+}
+
 /* Row actions sheet (the "more" button of a row) */
 
 .sheet-meta {

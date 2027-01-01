@@ -33,6 +33,9 @@ const (
 
 	// maxListedOrphans bounds the names listed in the orphan warning.
 	maxListedOrphans = 10
+	// trashSweepInterval is how often expired items are deleted from the
+	// trash.
+	trashSweepInterval = time.Hour
 )
 
 func (a *app) serve(ctx context.Context, args []string) int {
@@ -111,13 +114,19 @@ func (a *app) runServer(ctx context.Context, args []string) (int, *update.Result
 
 	// Remove upload leftovers of earlier crashes, at startup and then daily.
 	sweepCtx, stopSweep := context.WithCancel(ctx)
-	sweepDone := make(chan struct{})
+	// Items whose retention ended are deleted from the trash hourly.
+	sweepDone := make(chan struct{}, 2)
 	go func() {
-		defer close(sweepDone)
+		defer func() { sweepDone <- struct{}{} }()
 		sweepTempFiles(sweepCtx, homes, logger)
+	}()
+	go func() {
+		defer func() { sweepDone <- struct{}{} }()
+		sweepTrash(sweepCtx, homes, cfg.Trash, logger)
 	}()
 	defer func() {
 		stopSweep()
+		<-sweepDone
 		<-sweepDone
 	}()
 
@@ -398,4 +407,68 @@ func sweepTempFiles(ctx context.Context, homes map[string]*storage.Storage, logg
 		case <-ticker.C:
 		}
 	}
+}
+
+// sweepTrash deletes the items whose retention has ended (none if trash
+// keeps items until emptied) and the incomplete entries from the trash of
+// every home now and then every trashSweepInterval until ctx is done. It
+// also warns once when the space left gets low while the trash holds files.
+func sweepTrash(ctx context.Context, homes map[string]*storage.Storage, trash config.TrashConfig, logger *slog.Logger) {
+	ticker := time.NewTicker(trashSweepInterval)
+	defer ticker.Stop()
+	warned := make(map[string]bool, len(homes))
+	for {
+		// The zero time deletes only incomplete entries.
+		var cutoff time.Time
+		if trash.RetentionDays > 0 {
+			cutoff = time.Now().Add(-trash.Retention())
+		}
+		for home, st := range homes {
+			n, err := st.PurgeTrash(ctx, cutoff)
+			switch {
+			case err != nil && ctx.Err() == nil:
+				logger.Warn("deleting expired items from the trash failed", "home", home, "error", err)
+			case n > 0:
+				logger.Info("deleted expired items from the trash", "home", home, "count", n, "retention_days", trash.RetentionDays)
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			warned[home] = warnLowSpace(st, home, warned[home], logger)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// warnLowSpace logs a warning if the space left on the file system of st is
+// low while its trash holds files, unless warned reports that it did so
+// already. It returns whether the warning stands (it is logged again only
+// after the space recovered).
+func warnLowSpace(st *storage.Storage, home string, warned bool, logger *slog.Logger) bool {
+	u, err := st.Usage()
+	if err != nil || !u.Low() {
+		return false
+	}
+	items, err := st.TrashList()
+	if err != nil || len(items) == 0 {
+		return warned
+	}
+	if !warned {
+		var size int64
+		for _, it := range items {
+			size += it.Size
+		}
+		logger.Warn("disk space is low; emptying the trash in the web UI frees space",
+			"home", home,
+			"free_bytes", u.Free,
+			"total_bytes", u.Total,
+			"trash_items", len(items),
+			"trash_bytes", size,
+		)
+	}
+	return true
 }

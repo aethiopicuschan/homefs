@@ -95,7 +95,8 @@ export const logout = () =>
 
 /**
  * GET /api/me -> {username, readOnly, admin, selfUpdate,
- * selfUpdateUnavailable, maxUploadSize, publicURL, publicEnabled}.
+ * selfUpdateUnavailable, maxUploadSize, publicURL, publicEnabled,
+ * sessionsPersist, trashEnabled, trashRetentionDays}.
  */
 export const me = () => request("GET", "api/me", { authHandler: false });
 
@@ -146,12 +147,36 @@ export const mkdir = (path) => request("POST", "api/mkdir", { body: { path } });
 export const move = (from, to) =>
 	request("POST", "api/move", { body: { from, to } });
 
-/** POST /api/delete {paths} -> 204. */
+/**
+ * POST /api/delete {paths} -> 204, or with the trash enabled 200 {items}:
+ * the trashed items.
+ */
 export const remove = (paths) =>
 	request("POST", "api/delete", { body: { paths } });
 
-/** GET /api/usage -> {total, free, used}; 501 when unsupported. */
+/**
+ * GET /api/usage -> {total, free, used, low, trashItems, trashSize}; 501
+ * when unsupported.
+ */
 export const usage = () => request("GET", "api/usage");
+
+/**
+ * GET /api/trash -> {enabled, retentionDays, size, items: [{id, name, path,
+ * isDir, size, deletedAt}]}, most recently deleted first.
+ */
+export const trash = () => request("GET", "api/trash");
+
+/** POST /api/trash/restore {ids} -> 200 {items}; 409 if the path is taken. */
+export const restoreTrash = (ids) =>
+	request("POST", "api/trash/restore", { body: { ids } });
+
+/** POST /api/trash/delete {ids} -> 204. Deletes the items for good. */
+export const deleteTrash = (ids) =>
+	request("POST", "api/trash/delete", { body: { ids } });
+
+/** POST /api/trash/empty -> 200 {deleted}. */
+export const emptyTrash = () =>
+	request("POST", "api/trash/empty", { body: {} });
 
 /**
  * POST /api/shares {path, expiresIn, password, maxDownloads} -> 201 {share}.
