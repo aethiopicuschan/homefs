@@ -27,6 +27,10 @@ const messages = {
 		create: "Create",
 		createLink: "Create link",
 		delete: "Delete",
+		deleteForever: "Delete permanently",
+		deleteForeverItem: "Delete {0} permanently",
+		deleteForeverOne: "Delete “{0}” permanently? This cannot be undone.",
+		deletedForeverOne: "Deleted “{0}” permanently",
 		deletedMany: "Deleted {0} items",
 		deletedOne: "Deleted “{0}”",
 		deleteFolderOne:
@@ -49,6 +53,9 @@ const messages = {
 		emptyFolderHint:
 			"Drag and drop files or folders here, or use the Upload button.",
 		emptyFolderHintTouch: "Use the Upload button to add files.",
+		emptyTrash: "Empty trash",
+		emptyTrashMessage:
+			"Permanently delete all {0} items in the trash ({1})? This cannot be undone.",
 		errBadRequest: "The request was rejected",
 		errBadRequestDetail: "The request was rejected ({0})",
 		errExists: "An item with that name already exists",
@@ -101,10 +108,13 @@ const messages = {
 		loginSubtitle: "Sign in to your files",
 		logout: "Log out",
 		logoutUploading: "Uploads are still in progress. Log out and cancel them?",
+		lowSpace:
+			"Disk space is running low ({0} free). The trash holds {1} items ({2}); emptying it frees that space.",
 		modified: "Modified",
 		moreActions: "More actions",
 		moreActionsFor: "More actions for {0}",
 		move: "Move",
+		moveToTrash: "Move to trash",
 		movedCount: "Moved {0} items to {1}",
 		movedCount_one: "Moved 1 item to {1}",
 		moveHere: "Move here",
@@ -122,6 +132,7 @@ const messages = {
 		noSubfolders: "No subfolders",
 		openLocation: "Open containing folder",
 		openNewTab: "Open in new tab",
+		openTrash: "Open trash",
 		opensInNewTab: "(opens in a new tab)",
 		overwrite: "Replace",
 		parentFolder: "Parent folder",
@@ -141,6 +152,12 @@ const messages = {
 		renamed: "Renamed “{0}” to “{1}”",
 		renameItem: "Rename {0}",
 		renameTitle: "Rename “{0}”",
+		restore: "Restore",
+		restoreConflict:
+			"Cannot restore “{0}”: its original location holds an item with the same name. Rename or move that item first.",
+		restoreItem: "Restore {0}",
+		restoredMany: "Restored {0} items",
+		restoredOne: "Restored “{0}”",
 		retry: "Retry",
 		retryUpload: "Retry upload of {0}",
 		revoke: "Revoke",
@@ -206,7 +223,31 @@ const messages = {
 		subfolders: "Subfolders",
 		toggleUploads: "Show or hide uploads",
 		toolbar: "Actions",
+		trash: "Trash",
+		trashDeletedAt: "Deleted {0}",
+		trashDisabled:
+			"The trash is turned off: deleting removes files immediately.",
+		trashEmptied: "Emptied the trash",
+		trashEmpty: "The trash is empty",
+		trashEmptyHint:
+			"Deleted files are kept here for a while, so that you can restore them.",
+		trashExpiresIn: "Deleted permanently {0}",
+		trashFolderOne: "Move the folder “{0}” and everything in it to the trash?",
+		trashFrom: "From {0}",
+		trashKept:
+			"Items stay in the trash until you delete them permanently or empty the trash.",
+		trashMany:
+			"Move {0} items to the trash? Folders are moved with their contents.",
+		trashOne: "Move “{0}” to the trash?",
+		trashRetention:
+			"Items are deleted permanently {0} days after they were moved to the trash.",
+		trashRetentionDay:
+			"Items are deleted permanently 1 day after they were moved to the trash.",
+		trashSummary: "{0} items, {1}",
+		trashedMany: "Moved {0} items to the trash",
+		trashedOne: "Moved “{0}” to the trash",
 		type: "Type",
+		undo: "Undo",
 		unlimited: "Unlimited",
 		unlock: "Unlock",
 		unlockFailed:
@@ -300,6 +341,10 @@ const messages = {
 		create: "作成",
 		createLink: "リンクを作成",
 		delete: "削除",
+		deleteForever: "完全に削除",
+		deleteForeverItem: "{0} を完全に削除",
+		deleteForeverOne: "「{0}」を完全に削除しますか?この操作は取り消せません。",
+		deletedForeverOne: "「{0}」を完全に削除しました",
 		deletedMany: "{0} 個の項目を削除しました",
 		deletedOne: "「{0}」を削除しました",
 		deleteFolderOne:
@@ -321,6 +366,9 @@ const messages = {
 		emptyFolderHint:
 			"ファイルやフォルダをここにドラッグ&ドロップするか、アップロードボタンを使ってください。",
 		emptyFolderHintTouch: "アップロードボタンからファイルを追加できます。",
+		emptyTrash: "ゴミ箱を空にする",
+		emptyTrashMessage:
+			"ゴミ箱の {0} 個の項目({1})をすべて完全に削除しますか?この操作は取り消せません。",
 		errBadRequest: "リクエストが拒否されました",
 		errBadRequestDetail: "リクエストが拒否されました({0})",
 		errExists: "同じ名前の項目が既に存在します",
@@ -374,10 +422,13 @@ const messages = {
 		logout: "ログアウト",
 		logoutUploading:
 			"アップロードが進行中です。キャンセルしてログアウトしますか?",
+		lowSpace:
+			"空き容量が少なくなっています(残り {0})。ゴミ箱に {1} 個の項目({2})があり、空にするとその分の容量が空きます。",
 		modified: "更新日時",
 		moreActions: "その他の操作",
 		moreActionsFor: "{0} のその他の操作",
 		move: "移動",
+		moveToTrash: "ゴミ箱に移動",
 		movedCount: "{0} 個の項目を {1} に移動しました",
 		moveHere: "ここに移動",
 		moveItem: "{0} を移動",
@@ -394,6 +445,7 @@ const messages = {
 		noSubfolders: "サブフォルダはありません",
 		openLocation: "保存場所のフォルダを開く",
 		openNewTab: "新しいタブで開く",
+		openTrash: "ゴミ箱を開く",
 		opensInNewTab: "（新しいタブで開きます）",
 		overwrite: "置き換える",
 		parentFolder: "親フォルダ",
@@ -413,6 +465,12 @@ const messages = {
 		renamed: "「{0}」の名前を「{1}」に変更しました",
 		renameItem: "{0} の名前を変更",
 		renameTitle: "「{0}」の名前を変更",
+		restore: "復元",
+		restoreConflict:
+			"「{0}」を復元できません。元の場所に同じ名前の項目があります。先にその項目の名前を変えるか移動してください。",
+		restoreItem: "{0} を復元",
+		restoredMany: "{0} 個の項目を復元しました",
+		restoredOne: "「{0}」を復元しました",
 		retry: "再試行",
 		retryUpload: "{0} のアップロードを再試行",
 		revoke: "無効化",
@@ -477,7 +535,29 @@ const messages = {
 		subfolders: "サブフォルダ",
 		toggleUploads: "アップロード一覧の表示を切り替え",
 		toolbar: "操作",
+		trash: "ゴミ箱",
+		trashDeletedAt: "{0} に削除",
+		trashDisabled:
+			"ゴミ箱は無効になっているため、削除すると直ちに消去されます。",
+		trashEmptied: "ゴミ箱を空にしました",
+		trashEmpty: "ゴミ箱は空です",
+		trashEmptyHint: "削除したファイルはしばらくここに残り、復元できます。",
+		trashExpiresIn: "完全に削除: {0}",
+		trashFolderOne: "フォルダ「{0}」とその中身をゴミ箱に移動しますか?",
+		trashFrom: "元の場所: {0}",
+		trashKept: "項目は、完全に削除するかゴミ箱を空にするまで残ります。",
+		trashMany:
+			"{0} 個の項目をゴミ箱に移動しますか?フォルダは中身ごと移動されます。",
+		trashOne: "「{0}」をゴミ箱に移動しますか?",
+		trashRetention:
+			"ゴミ箱の項目は、移動してから {0} 日後に完全に削除されます。",
+		trashRetentionDay:
+			"ゴミ箱の項目は、移動してから 1 日後に完全に削除されます。",
+		trashSummary: "{0} 個の項目、{1}",
+		trashedMany: "{0} 個の項目をゴミ箱に移動しました",
+		trashedOne: "「{0}」をゴミ箱に移動しました",
 		type: "種類",
+		undo: "元に戻す",
 		unlimited: "無制限",
 		unlock: "ロックを解除",
 		unlockFailed:

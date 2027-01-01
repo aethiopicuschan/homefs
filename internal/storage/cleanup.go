@@ -27,6 +27,10 @@ func (s *Storage) RemoveStaleTemp(ctx context.Context, cutoff time.Time) (int, e
 			}
 			return mapErr(err)
 		}
+		// Trashed folders are kept as they were deleted.
+		if p == trashDir && d.IsDir() {
+			return fs.SkipDir
+		}
 		if !isTemp(d.Name()) || !d.Type().IsRegular() {
 			return nil
 		}

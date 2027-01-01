@@ -175,6 +175,17 @@
                             >Shared links</span
                         >
                     </button>
+                    <button
+                        id="trash-btn"
+                        class="btn ghost has-tooltip tooltip-below"
+                        type="button"
+                        aria-haspopup="dialog"
+                        data-i18n-tooltip="trash"
+                        data-i18n-label="trash"
+                    >
+                        <span data-icon="trash"></span
+                        ><span class="label" data-i18n="trash">Trash</span>
+                    </button>
                     <span class="user">
                         <span id="user-name" class="user-name"></span
                         ><span
@@ -325,6 +336,31 @@
                     type="button"
                     data-i18n-label="clearSelection"
                     data-i18n-title="clearSelection"
+                >
+                    <span data-icon="close"></span>
+                </button>
+            </div>
+
+            <!-- Shown while the disk is nearly full and the trash holds
+                 files (see loadUsage). -->
+            <div id="space-banner" class="space-banner" role="status" hidden>
+                <span class="space-banner-icon" data-icon="alert"></span>
+                <span id="space-info" class="space-info"></span>
+                <button
+                    id="space-open-trash"
+                    class="btn small"
+                    type="button"
+                    aria-haspopup="dialog"
+                    data-i18n="openTrash"
+                >
+                    Open trash
+                </button>
+                <button
+                    id="space-dismiss"
+                    class="icon-btn small"
+                    type="button"
+                    data-i18n-label="dismiss"
+                    data-i18n-title="dismiss"
                 >
                     <span data-icon="close"></span>
                 </button>

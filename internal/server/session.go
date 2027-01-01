@@ -62,6 +62,11 @@ type meResponse struct {
 	// SessionsPersist reports whether sessions survive a restart (they are
 	// kept in Redis), so that the UI does not warn about being signed out.
 	SessionsPersist bool `json:"sessionsPersist"`
+	// TrashEnabled reports whether deleting moves files to the trash, and
+	// TrashRetentionDays after how many days they are deleted for good (0:
+	// never).
+	TrashEnabled       bool `json:"trashEnabled"`
+	TrashRetentionDays int  `json:"trashRetentionDays"`
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -222,6 +227,8 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		PublicURL:             s.cfg.Public.BaseURL(),
 		PublicEnabled:         s.cfg.Public.Enabled(),
 		SessionsPersist:       s.sessionsPersist(),
+		TrashEnabled:          s.cfg.Trash.Enabled,
+		TrashRetentionDays:    s.cfg.Trash.RetentionDays,
 	})
 }
 

@@ -231,6 +231,64 @@ func TestServeRemovesStaleTemp(t *testing.T) {
 	}
 }
 
+func TestServeSweepsTrash(t *testing.T) {
+	t.Parallel()
+	const (
+		oldID    = "00000000000000000000000a"
+		recentID = "00000000000000000000000b"
+	)
+	tests := []struct {
+		name     string
+		extra    string
+		wantGone bool
+		wantLogs []string
+	}{
+		{
+			name:     "expired items are deleted",
+			extra:    "[trash]\nretention_days = 7\n",
+			wantGone: true,
+			wantLogs: []string{`msg="deleted expired items from the trash" home=alice count=1 retention_days=7`},
+		},
+		{name: "kept until emptied", extra: "[trash]\nretention_days = 0\n"},
+		{name: "longer retention", extra: "[trash]\nretention_days = 30\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			data := filepath.Join(dir, "data")
+			for id, age := range map[string]time.Duration{oldID: 10 * 24 * time.Hour, recentID: 24 * time.Hour} {
+				info := fmt.Sprintf(`{"path":"%s.txt","deletedAt":%q}`, id, time.Now().Add(-age).UTC().Format(time.RFC3339))
+				writeFile(t, data, "alice/.homefs-trash/"+id+"/info.json", info)
+				writeFile(t, data, "alice/.homefs-trash/"+id+"/item", "trashed")
+			}
+			old := filepath.Join(data, "alice", ".homefs-trash", oldID)
+			p := writeFile(t, dir, "config.toml", validConfig(data, tt.extra))
+
+			_, stop := startServe(t, []string{"serve", "-config", p}, nil)
+			if tt.wantGone {
+				assert.Eventually(t, func() bool {
+					_, err := os.Stat(old)
+					return os.IsNotExist(err)
+				}, 5*time.Second, 10*time.Millisecond)
+			}
+			code, logs := stop()
+			assert.Equal(t, 0, code, logs)
+			// The sweep has finished once serve returned.
+			_, err := os.Stat(old)
+			assert.Equal(t, tt.wantGone, os.IsNotExist(err))
+			_, err = os.Stat(filepath.Join(data, "alice", ".homefs-trash", recentID, "item"))
+			assert.NoError(t, err, "recent items are kept")
+			for _, w := range tt.wantLogs {
+				assert.Contains(t, logs, w)
+			}
+			if !tt.wantGone {
+				assert.NotContains(t, logs, "deleted expired items from the trash")
+			}
+		})
+	}
+}
+
 func TestServeHomes(t *testing.T) {
 	t.Parallel()
 	const extraUsers = "\n[[users]]\nname = \"viewer\"\npassword_hash = \"%[1]s\"\nread_only = true\nhome = \"alice\"\n" +

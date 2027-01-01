@@ -64,7 +64,9 @@ const SHARE_MAX_DOWNLOADS = 1_000_000;
 const SHARE_PASSWORD_MAX_BYTES = 72; // bcrypt limit
 
 const state = {
-	user: null, // {username, readOnly, maxUploadSize, publicURL, publicEnabled}
+	// {username, readOnly, maxUploadSize, publicURL, publicEnabled,
+	// trashEnabled, trashRetentionDays}
+	user: null,
 	// Name of the user whose files the UI state below belongs to. It survives
 	// an expired session, so that signing in again as the same user keeps the
 	// current folder, but signing in as someone else starts afresh.
@@ -83,6 +85,7 @@ const state = {
 	shares: [], // active share links of the home (ShareView objects)
 	sharesSeq: 0,
 	pendingSelect: null, // path to select once its folder has been listed
+	spaceDismissed: false, // the low space banner was closed this session
 };
 
 const el = {};
@@ -125,6 +128,11 @@ function cacheElements() {
 		selDownload: "sel-download",
 		selShare: "sel-share",
 		sharesBtn: "shares-btn",
+		trashBtn: "trash-btn",
+		spaceBanner: "space-banner",
+		spaceInfo: "space-info",
+		spaceOpenTrash: "space-open-trash",
+		spaceDismiss: "space-dismiss",
 		selRename: "sel-rename",
 		selMove: "sel-move",
 		selDelete: "sel-delete",
@@ -350,6 +358,8 @@ function onLoggedIn(me) {
 		maxUploadSize: Math.max(0, Number(me?.maxUploadSize) || 0),
 		publicURL: typeof me?.publicURL === "string" ? me.publicURL : "",
 		publicEnabled: Boolean(me?.publicEnabled),
+		trashEnabled: Boolean(me?.trashEnabled),
+		trashRetentionDays: Math.max(0, Number(me?.trashRetentionDays) || 0),
 	};
 	// Each user has their own files: never show (or keep uploading) what
 	// belonged to the previous user.
@@ -416,6 +426,8 @@ function resetUserState() {
 	el.searchInput.value = "";
 	el.tbody.replaceChildren();
 	el.usage.hidden = true;
+	el.spaceBanner.hidden = true;
+	state.spaceDismissed = false;
 	// Drop the folder from the URL without triggering a hashchange.
 	if (location.hash)
 		history.replaceState(null, "", location.pathname + location.search);
@@ -519,6 +531,7 @@ async function loadUsage() {
 		const u = await api.usage();
 		if (!u || !(u.total > 0)) {
 			el.usage.hidden = true;
+			el.spaceBanner.hidden = true;
 			return;
 		}
 		el.usage.hidden = false;
@@ -531,8 +544,22 @@ async function loadUsage() {
 		);
 		el.usage.title = t("usageFree", formatSize(u.free));
 		el.usage.classList.toggle("warn", u.used / u.total > 0.9);
+		// Nearly full while the trash holds files: emptying it helps.
+		const trashItems = Number(u.trashItems) || 0;
+		const showBanner =
+			Boolean(u.low) && trashItems > 0 && !state.spaceDismissed;
+		el.spaceBanner.hidden = !showBanner;
+		if (showBanner)
+			el.spaceInfo.textContent = t(
+				"lowSpace",
+				formatSize(u.free),
+				trashItems,
+				formatSize(Number(u.trashSize) || 0),
+			);
 	} catch {
-		el.usage.hidden = true; // 501 on unsupported platforms, or any other failure
+		// 501 on unsupported platforms, or any other failure
+		el.usage.hidden = true;
+		el.spaceBanner.hidden = true;
 	}
 }
 
@@ -1116,21 +1143,44 @@ async function moveEntries(entries) {
 async function deleteEntries(entries) {
 	if (!canWrite() || !entries.length) return;
 	const one = entries.length === 1;
-	const ok = await confirmDialog({
-		title: t("deleteTitle"),
-		message: one
+	const toTrash = state.user.trashEnabled;
+	let message;
+	if (toTrash)
+		message = one
+			? t(entries[0].isDir ? "trashFolderOne" : "trashOne", entries[0].name)
+			: t("trashMany", entries.length);
+	else
+		message = one
 			? t(entries[0].isDir ? "deleteFolderOne" : "deleteOne", entries[0].name)
-			: t("deleteMany", entries.length),
-		confirmLabel: t("delete"),
-		danger: true,
+			: t("deleteMany", entries.length);
+	const ok = await confirmDialog({
+		title: toTrash ? t("moveToTrash") : t("deleteTitle"),
+		message,
+		confirmLabel: toTrash ? t("moveToTrash") : t("delete"),
+		danger: !toTrash,
 	});
 	if (!ok) return;
 	try {
-		await api.remove(entries.map((e) => e.path));
-		toast(
-			one ? t("deletedOne", entries[0].name) : t("deletedMany", entries.length),
-			"success",
-		);
+		const res = await api.remove(entries.map((e) => e.path));
+		const trashed = Array.isArray(res?.items) ? res.items : null;
+		if (trashed) {
+			toast(
+				one
+					? t("trashedOne", entries[0].name)
+					: t("trashedMany", entries.length),
+				"success",
+				trashed.length
+					? { action: { label: t("undo"), run: () => restoreItems(trashed) } }
+					: {},
+			);
+		} else {
+			toast(
+				one
+					? t("deletedOne", entries[0].name)
+					: t("deletedMany", entries.length),
+				"success",
+			);
+		}
 	} catch (err) {
 		reportError(err);
 	}
@@ -1788,6 +1838,254 @@ function openSharesDialog(entry = null) {
 }
 
 // ---------------------------------------------------------------------------
+// Trash
+
+const TRASH_DAY_MS = DAY * 1000;
+
+/**
+ * Moves trash items back to where they were deleted from, one by one, so
+ * that an item whose location is taken by now is reported by name while the
+ * others are still restored. Resolves to the number restored.
+ */
+async function restoreItems(items) {
+	const restored = [];
+	const conflicts = [];
+	for (const item of items) {
+		try {
+			await api.restoreTrash([item.id]);
+			restored.push(item);
+		} catch (err) {
+			if (err instanceof api.APIError && err.status === 409)
+				conflicts.push(item);
+			else if (!(err instanceof api.APIError && err.status === 404)) {
+				// 404: restored or deleted elsewhere meanwhile.
+				reportError(err);
+				break;
+			}
+		}
+	}
+	if (restored.length)
+		toast(
+			restored.length === 1
+				? t("restoredOne", restored[0].name)
+				: t("restoredMany", restored.length),
+			"success",
+		);
+	for (const item of conflicts) toast(t("restoreConflict", item.name), "error");
+	if (restored.length) {
+		const last = restored[restored.length - 1];
+		if (parentPath(last.path) === state.path && !state.search)
+			state.pendingSelect = last.path;
+		await refresh();
+		loadUsage();
+	}
+	return restored.length;
+}
+
+function trashRetentionHint(data) {
+	if (!data.enabled) return t("trashDisabled");
+	const days = Number(data.retentionDays) || 0;
+	if (days <= 0) return t("trashKept");
+	return days === 1 ? t("trashRetentionDay") : t("trashRetention", days);
+}
+
+function openTrashDialog() {
+	let seq = 0;
+	let current = { items: [], size: 0, retentionDays: 0 };
+	const hintEl = h("p", { class: "trash-hint" });
+	const listEl = h("ul", {
+		class: "trash-list",
+		tabindex: "-1",
+		"aria-busy": "true",
+	});
+	const summaryEl = h("span", { class: "trash-summary" });
+	const emptyBtn = canWrite()
+		? h(
+				"button",
+				{
+					type: "button",
+					class: "btn danger",
+					disabled: true,
+					onclick: () => emptyAll(),
+				},
+				icon("trash"),
+				t("emptyTrash"),
+			)
+		: null;
+	const dlg = showDialog({
+		title: t("trash"),
+		className: "dialog-trash",
+		body: [hintEl, listEl],
+		actions: [summaryEl, emptyBtn].filter(Boolean),
+	});
+
+	async function load({ focus = false } = {}) {
+		const my = ++seq;
+		listEl.setAttribute("aria-busy", "true");
+		if (!listEl.children.length)
+			listEl.replaceChildren(h("li", { class: "trash-empty" }, t("loading")));
+		let data;
+		try {
+			data = await api.trash();
+		} catch (err) {
+			if (my !== seq) return;
+			listEl.setAttribute("aria-busy", "false");
+			listEl.replaceChildren(
+				h("li", { class: "trash-empty error" }, errorMessage(err)),
+			);
+			return;
+		}
+		if (my !== seq) return;
+		const items = Array.isArray(data?.items) ? data.items : [];
+		current = {
+			items,
+			size: Number(data?.size) || 0,
+			retentionDays: Number(data?.retentionDays) || 0,
+		};
+		listEl.setAttribute("aria-busy", "false");
+		hintEl.textContent = trashRetentionHint(data || {});
+		summaryEl.textContent = items.length
+			? t("trashSummary", items.length, formatSize(current.size))
+			: "";
+		if (emptyBtn) emptyBtn.disabled = !items.length;
+		if (!items.length) {
+			listEl.replaceChildren(
+				h(
+					"li",
+					{ class: "trash-empty" },
+					icon("trash", "status-icon"),
+					h("p", { class: "status-title" }, t("trashEmpty")),
+					data?.enabled
+						? h("p", { class: "status-hint" }, t("trashEmptyHint"))
+						: null,
+				),
+			);
+		} else {
+			listEl.replaceChildren(...items.map(renderItem));
+		}
+		if (focus) listEl.focus();
+	}
+
+	// Reloads the trash after a change, keeping the focus in the dialog.
+	async function changed() {
+		loadUsage();
+		if (dlg.open) await load({ focus: true });
+	}
+
+	function renderItem(item) {
+		const name = String(item.name ?? "");
+		const meta = [
+			h(
+				"span",
+				{ title: formatDateLong(item.deletedAt) },
+				t("trashDeletedAt", formatDate(item.deletedAt)),
+			),
+			h(
+				"span",
+				{ class: "trash-from" },
+				t("trashFrom", displayPath(parentPath(item.path))),
+			),
+		];
+		if (!item.isDir || item.size > 0)
+			meta.push(h("span", {}, formatSize(Number(item.size) || 0)));
+		if (current.retentionDays > 0) {
+			const expires = new Date(
+				new Date(item.deletedAt).getTime() +
+					current.retentionDays * TRASH_DAY_MS,
+			);
+			if (!Number.isNaN(expires.getTime()))
+				meta.push(
+					h(
+						"span",
+						{ title: formatDateLong(expires) },
+						t("trashExpiresIn", formatRelative(expires)),
+					),
+				);
+		}
+		const actions = canWrite()
+			? h(
+					"div",
+					{ class: "trash-item-actions" },
+					h(
+						"button",
+						{
+							type: "button",
+							class: "btn small",
+							"aria-label": t("restoreItem", name),
+							title: t("restoreItem", name),
+							onclick: async () => {
+								await restoreItems([item]);
+								changed();
+							},
+						},
+						icon("restore"),
+						t("restore"),
+					),
+					h(
+						"button",
+						{
+							type: "button",
+							class: "btn small danger",
+							"aria-label": t("deleteForeverItem", name),
+							title: t("deleteForeverItem", name),
+							onclick: async () => {
+								const ok = await confirmDialog({
+									title: t("deleteForever"),
+									message: t("deleteForeverOne", name),
+									confirmLabel: t("deleteForever"),
+									danger: true,
+								});
+								if (!ok) return;
+								try {
+									await api.deleteTrash([item.id]);
+									toast(t("deletedForeverOne", name), "success");
+								} catch (err) {
+									reportError(err);
+								}
+								changed();
+							},
+						},
+						t("deleteForever"),
+					),
+				)
+			: null;
+		return h(
+			"li",
+			{ class: "trash-item" },
+			h(
+				"div",
+				{ class: "trash-item-head" },
+				icon(fileKind(name, Boolean(item.isDir))),
+				h("span", { class: "trash-name", title: displayPath(item.path) }, name),
+			),
+			h("div", { class: "trash-meta" }, meta),
+			actions,
+		);
+	}
+
+	async function emptyAll() {
+		const count = current.items.length;
+		if (!count) return;
+		const ok = await confirmDialog({
+			title: t("emptyTrash"),
+			message: t("emptyTrashMessage", count, formatSize(current.size)),
+			confirmLabel: t("emptyTrash"),
+			danger: true,
+		});
+		if (!ok) return;
+		try {
+			await api.emptyTrash();
+			toast(t("trashEmptied"), "success");
+		} catch (err) {
+			reportError(err);
+		}
+		changed();
+	}
+
+	load();
+}
+
+// ---------------------------------------------------------------------------
 // Preview
 
 function openPreview(entry) {
@@ -2333,6 +2631,12 @@ function bindEvents() {
 		if (entry && !entry.isDir) shareEntry(entry);
 	});
 	el.sharesBtn.addEventListener("click", () => openSharesDialog());
+	el.trashBtn.addEventListener("click", () => openTrashDialog());
+	el.spaceOpenTrash.addEventListener("click", () => openTrashDialog());
+	el.spaceDismiss.addEventListener("click", () => {
+		state.spaceDismissed = true;
+		el.spaceBanner.hidden = true;
+	});
 	el.breadcrumbs.addEventListener("scroll", updateCrumbFades, {
 		passive: true,
 	});

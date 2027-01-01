@@ -1010,3 +1010,34 @@ func TestMeSessionsPersist(t *testing.T) {
 		})
 	}
 }
+
+func TestMeTrash(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name          string
+		modify        func(*config.Config)
+		wantEnabled   bool
+		wantRetention int
+	}{
+		{name: "disabled"},
+		{name: "enabled", modify: withTrash(14), wantEnabled: true, wantRetention: 14},
+		{name: "kept until emptied", modify: withTrash(0), wantEnabled: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var mods []func(*config.Config)
+			if tt.modify != nil {
+				mods = append(mods, tt.modify)
+			}
+			e := newEnv(t, mods...)
+			var me struct {
+				TrashEnabled       bool `json:"trashEnabled"`
+				TrashRetentionDays int  `json:"trashRetentionDays"`
+			}
+			require.NoError(t, e.reader().get("/api/me").json(&me))
+			assert.Equal(t, tt.wantEnabled, me.TrashEnabled)
+			assert.Equal(t, tt.wantRetention, me.TrashRetentionDays)
+		})
+	}
+}

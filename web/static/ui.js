@@ -358,21 +358,36 @@ export function actionSheet({ title, meta = "", items }) {
 	return dlg;
 }
 
-/** Shows a transient notification. type: 'info' | 'success' | 'error'. */
-export function toast(
-	message,
-	type = "info",
-	timeout = type === "error" ? 8000 : 4000,
-) {
+/**
+ * Shows a transient notification. type: 'info' | 'success' | 'error'.
+ * action {label, run} adds a button (e.g. "Undo") that runs once and
+ * dismisses the notification; notifications with an action stay longer.
+ */
+export function toast(message, type = "info", { action, timeout } = {}) {
 	const container = toastContainer();
 	if (!container) return;
 	const iconName = { error: "alert", success: "check" }[type] || "info";
+	const delay = timeout ?? (type === "error" || action ? 8000 : 4000);
 	let timer = 0;
 	const dismiss = () => {
 		clearTimeout(timer);
 		item.classList.add("leaving");
 		setTimeout(() => item.remove(), 200);
 	};
+	const actionBtn = action
+		? h(
+				"button",
+				{
+					type: "button",
+					class: "btn small toast-action",
+					onclick: () => {
+						dismiss();
+						action.run();
+					},
+				},
+				action.label,
+			)
+		: null;
 	const item = h(
 		"div",
 		{
@@ -381,6 +396,7 @@ export function toast(
 		},
 		icon(iconName, "toast-icon"),
 		h("span", { class: "toast-message" }, message),
+		actionBtn,
 		h(
 			"button",
 			{
@@ -394,7 +410,7 @@ export function toast(
 		),
 	);
 	const arm = () => {
-		timer = setTimeout(dismiss, timeout);
+		timer = setTimeout(dismiss, delay);
 	};
 	item.addEventListener("pointerenter", () => clearTimeout(timer));
 	item.addEventListener("pointerleave", arm);

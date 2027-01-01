@@ -355,14 +355,24 @@ func TestUsage(t *testing.T) {
 	tests := []struct {
 		name string
 		user func(e *testEnv) *client
+		// trash is deleted (to the trash) first.
+		trash         []string
+		wantTrashSize int64
 	}{
 		{name: "writer", user: (*testEnv).writer},
 		{name: "reader", user: (*testEnv).reader},
+		{name: "trash", user: (*testEnv).writer, trash: []string{"a.txt", "docs"}, wantTrashSize: 6},
+		{name: "trash of the shared home", user: (*testEnv).reader, trash: []string{"a.txt"}, wantTrashSize: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			e := newEnv(t)
+			e := newEnv(t, withTrash(30))
+			e.write("a.txt", "a")
+			e.write("docs/x.txt", "xxxxx")
+			if len(tt.trash) > 0 {
+				e.writer().trashItems(tt.trash...)
+			}
 			resp := tt.user(e).get("/api/usage")
 			if runtime.GOOS != "linux" {
 				assert.Equal(t, http.StatusNotImplemented, resp.StatusCode)
@@ -370,10 +380,68 @@ func TestUsage(t *testing.T) {
 				return
 			}
 			assert.Equal(t, http.StatusOK, resp.StatusCode)
-			var got storage.Usage
+			var got struct {
+				storage.Usage
+				Low        bool  `json:"low"`
+				TrashItems int   `json:"trashItems"`
+				TrashSize  int64 `json:"trashSize"`
+			}
 			require.NoError(t, resp.json(&got))
 			assert.Positive(t, got.Total)
 			assert.LessOrEqual(t, got.Free, got.Total)
+			assert.Equal(t, got.Usage.Low(), got.Low)
+			assert.Equal(t, len(tt.trash), got.TrashItems)
+			assert.Equal(t, tt.wantTrashSize, got.TrashSize)
+		})
+	}
+}
+
+func TestDeleteToTrash(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		paths      []string
+		wantStatus int
+		// wantTrashed are the paths of the trashed items, in request order
+		// after pruning.
+		wantTrashed []string
+		wantKept    []string
+	}{
+		{name: "file", paths: []string{"/a.txt"}, wantStatus: http.StatusOK, wantTrashed: []string{"a.txt"}, wantKept: []string{"docs/x.txt"}},
+		{name: "nested and duplicate", paths: []string{"docs/x.txt", "docs", "a.txt", "docs"}, wantStatus: http.StatusOK, wantTrashed: []string{"a.txt", "docs"}},
+		{name: "missing", paths: []string{"nope"}, wantStatus: http.StatusNotFound, wantKept: []string{"a.txt"}},
+		{name: "root", paths: []string{"/"}, wantStatus: http.StatusBadRequest, wantKept: []string{"a.txt"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, withTrash(30))
+			e.write("a.txt", "a")
+			e.write("docs/x.txt", "x")
+			w := e.writer()
+			resp := w.postJSON("/api/delete", map[string]any{"paths": tt.paths})
+			require.Equal(t, tt.wantStatus, resp.StatusCode, string(resp.body))
+			if tt.wantStatus == http.StatusOK {
+				var v struct {
+					Items []storage.TrashItem `json:"items"`
+				}
+				require.NoError(t, resp.json(&v))
+				got := make([]string, 0, len(v.Items))
+				for _, it := range v.Items {
+					got = append(got, it.Path)
+					assert.True(t, it.DeletedAt.Equal(e.clock.Now()), "deleted at the server time")
+				}
+				assert.Equal(t, tt.wantTrashed, got)
+				assert.ElementsMatch(t, v.Items, w.trash().Items)
+			}
+			for _, p := range tt.wantTrashed {
+				_, err := e.read(p)
+				assert.Error(t, err, p)
+			}
+			for _, p := range tt.wantKept {
+				_, err := e.read(p)
+				assert.NoError(t, err, p)
+			}
 		})
 	}
 }

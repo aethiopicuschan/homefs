@@ -42,7 +42,10 @@ func (s *Storage) Search(ctx context.Context, p, query string, limit int) ([]Ent
 		if p == name {
 			return nil
 		}
-		if isTemp(d.Name()) {
+		if hidden(d.Name()) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
 			return nil
 		}
 		if !strings.Contains(strings.ToLower(d.Name()), query) {

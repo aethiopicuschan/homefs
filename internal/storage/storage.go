@@ -26,6 +26,10 @@ const (
 	// tempPrefix is the name prefix of in-progress upload files. Such files
 	// are never listed, searched or archived, and user paths may not use it.
 	tempPrefix = ReservedPrefix + "tmp-"
+	// trashDir is the directory holding the trash, at the top of the
+	// storage. Like temporary files it is never listed, searched or
+	// archived, and user paths may not use the name.
+	trashDir = ReservedPrefix + "trash"
 	// maxNameLen is the maximum length in bytes of a single path component.
 	maxNameLen = 255
 	// maxPathLen is the maximum length in bytes of a whole path.
@@ -54,6 +58,15 @@ type Usage struct {
 	Used  uint64 `json:"used"`
 }
 
+// LowSpaceRatio is the share of the capacity in use above which the space
+// left is considered low.
+const LowSpaceRatio = 0.9
+
+// Low reports whether more than LowSpaceRatio of the capacity is in use.
+func (u Usage) Low() bool {
+	return u.Total > 0 && float64(u.Used) > LowSpaceRatio*float64(u.Total)
+}
+
 // Storage provides file operations confined to a directory.
 type Storage struct {
 	root *os.Root
@@ -63,7 +76,7 @@ type Storage struct {
 // Clean converts a user-supplied slash path ("/a/b", "a//b/", "", "/") into
 // a name usable with os.Root ("a/b", or "." for the root). It rejects NUL
 // bytes, ".." components, components longer than 255 bytes, overlong paths and
-// components using the internal temporary-file prefix.
+// the names of internal files (temporary uploads and the trash).
 func Clean(p string) (string, error) {
 	if len(p) > maxPathLen || strings.IndexByte(p, 0) >= 0 {
 		return "", ErrInvalidPath
@@ -73,7 +86,7 @@ func Clean(p string) (string, error) {
 		switch {
 		case c == "" || c == ".":
 			continue
-		case c == "..", len(c) > maxNameLen, strings.HasPrefix(c, tempPrefix):
+		case c == "..", len(c) > maxNameLen, hidden(c):
 			return "", ErrInvalidPath
 		}
 		parts = append(parts, c)
@@ -105,6 +118,12 @@ func relPath(name string) string {
 
 func isTemp(name string) bool {
 	return strings.HasPrefix(name, tempPrefix)
+}
+
+// hidden reports whether the base name belongs to an internal file that is
+// never exposed to clients.
+func hidden(name string) bool {
+	return isTemp(name) || name == trashDir
 }
 
 func newEntry(name string, fi fs.FileInfo) Entry {
@@ -196,7 +215,7 @@ func (s *Storage) List(p string) ([]Entry, error) {
 	}
 	entries := make([]Entry, 0, len(des))
 	for _, de := range des {
-		if isTemp(de.Name()) {
+		if hidden(de.Name()) {
 			continue
 		}
 		child := path.Join(name, de.Name())

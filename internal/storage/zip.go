@@ -60,7 +60,10 @@ func (s *Storage) zipDir(zw *zip.Writer, name, base string) error {
 			}
 			return mapErr(err)
 		}
-		if p != "." && isTemp(d.Name()) {
+		if p != "." && hidden(d.Name()) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
 			return nil
 		}
 		zipName := base

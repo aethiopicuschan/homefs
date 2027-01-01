@@ -185,6 +185,7 @@ func TestParse(t *testing.T) {
 				assert.False(t, c.TrustProxy)
 				assert.False(t, c.TLS.Enabled())
 				assert.True(t, c.CheckUpdates)
+				assert.Equal(t, config.TrashConfig{Enabled: true, RetentionDays: 30}, c.Trash)
 				require.Len(t, c.Users, 1)
 				assert.Equal(t, config.User{Name: "alice", PasswordHash: testHash}, c.Users[0])
 				assert.False(t, c.Users[0].Admin)
@@ -268,6 +269,30 @@ key_file = "/etc/key.pem"
 				assert.True(t, c.CheckUpdates)
 			},
 		},
+		{
+			name:  "trash disabled",
+			input: "data_dir = \"/d\"\n[trash]\nenabled = false\n" + users(""),
+			check: func(t *testing.T, c *config.Config) {
+				assert.Equal(t, config.TrashConfig{Enabled: false, RetentionDays: 30}, c.Trash)
+			},
+		},
+		{
+			name:  "trash kept forever",
+			input: "data_dir = \"/d\"\n[trash]\nretention_days = 0\n" + users(""),
+			check: func(t *testing.T, c *config.Config) {
+				assert.Equal(t, config.TrashConfig{Enabled: true, RetentionDays: 0}, c.Trash)
+			},
+		},
+		{
+			name:  "trash retention",
+			input: "data_dir = \"/d\"\n[trash]\nenabled = true\nretention_days = 7\n" + users(""),
+			check: func(t *testing.T, c *config.Config) {
+				assert.Equal(t, config.TrashConfig{Enabled: true, RetentionDays: 7}, c.Trash)
+			},
+		},
+		{name: "trash negative retention", input: "data_dir = \"/d\"\n[trash]\nretention_days = -1\n" + users(""), wantErr: "trash.retention_days must be between 0"},
+		{name: "trash retention as duration", input: "data_dir = \"/d\"\n[trash]\nretention_days = \"30d\"\n" + users(""), wantErr: "parse config"},
+		{name: "trash unknown key", input: "data_dir = \"/d\"\n[trash]\ndays = 1\n" + users(""), wantErr: "trash.days"},
 		{name: "unknown nested key", input: "data_dir = \"/d\"\n" + users("superuser = true\n"), wantErr: "users.superuser"},
 		{name: "check updates wrong type", input: "data_dir = \"/d\"\ncheck_updates = \"no\"\n" + users(""), wantErr: "parse config"},
 		{name: "admin wrong type", input: "data_dir = \"/d\"\n" + users("admin = 1\n"), wantErr: "parse config"},
@@ -429,6 +454,8 @@ func TestValidate(t *testing.T) {
 		{name: "public url fragment", mutate: func(c *config.Config) { c.Public.URL = "https://example.com#x" }, wantErr: []string{"query or fragment"}},
 		{name: "public url path", mutate: func(c *config.Config) { c.Public.URL = "https://example.com/files" }, wantErr: []string{"must not contain a path"}},
 		{name: "public url unparsable", mutate: func(c *config.Config) { c.Public.URL = "https://exa mple.com" }, wantErr: []string{"public.url"}},
+		{name: "trash retention too long", mutate: func(c *config.Config) { c.Trash.RetentionDays = 36501 }, wantErr: []string{"trash.retention_days must be between 0 (keep until emptied) and 36500"}},
+		{name: "trash retention maximum", mutate: func(c *config.Config) { c.Trash.RetentionDays = 36500 }},
 		{name: "redis", mutate: func(c *config.Config) {
 			c.Redis = config.RedisConfig{URL: "redis://:pw@localhost:6379/2", KeyPrefix: "home:"}
 		}},
@@ -466,6 +493,25 @@ func TestValidate(t *testing.T) {
 				assert.Contains(t, err.Error(), w)
 			}
 			assert.NotContains(t, err.Error(), "secret-pw")
+		})
+	}
+}
+
+func TestTrashConfig(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		days int
+		want time.Duration
+	}{
+		{name: "keep until emptied", days: 0, want: 0},
+		{name: "one day", days: 1, want: 24 * time.Hour},
+		{name: "default", days: config.DefaultTrashRetentionDays, want: 720 * time.Hour},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, config.TrashConfig{Enabled: true, RetentionDays: tt.days}.Retention())
 		})
 	}
 }
@@ -588,6 +634,8 @@ func TestExample(t *testing.T) {
 			assert.True(t, c.Users[0].Admin, "the first user is an admin")
 			assert.True(t, c.CheckUpdates)
 			assert.Contains(t, out, "\ncheck_updates = true\n")
+			assert.Equal(t, config.TrashConfig{Enabled: true, RetentionDays: config.DefaultTrashRetentionDays}, c.Trash)
+			assert.Contains(t, out, "\n# [trash]\n# enabled = true\n# retention_days = 30\n")
 		})
 	}
 }
