@@ -19,6 +19,7 @@ import (
 	"github.com/aethiopicuschan/homefs/internal/share"
 	"github.com/aethiopicuschan/homefs/internal/storage"
 	"github.com/aethiopicuschan/homefs/internal/update"
+	"github.com/aethiopicuschan/homefs/internal/userdb"
 	"github.com/aethiopicuschan/homefs/web"
 )
 
@@ -49,6 +50,11 @@ const (
 type Server struct {
 	cfg   *config.Config
 	homes map[string]*storage.Storage
+	// users are the accounts (cfg.Users unless WithUsers).
+	users userdb.DB
+	// configUsers is the configuration file that still has [[users]]
+	// entries, shown to admins ("" if none).
+	configUsers string
 	// state creates the stores below (in memory unless WithState).
 	state       auth.StateStore
 	sessions    auth.SessionStore
@@ -166,6 +172,25 @@ func WithState(st auth.StateStore) Option {
 	}
 }
 
+// WithUsers sets the accounts allowed to log in. The default is the users
+// of the configuration, kept in memory.
+func WithUsers(db userdb.DB) Option {
+	return func(s *Server) {
+		if db != nil {
+			s.users = db
+		}
+	}
+}
+
+// WithConfigUsers tells admins in the web UI that the configuration file at
+// path still has [[users]] entries, which are ignored, so that they delete
+// them.
+func WithConfigUsers(path string) Option {
+	return func(s *Server) {
+		s.configUsers = path
+	}
+}
+
 // WithResumeKey sets the key that signs the resume tokens of share
 // downloads (at least 32 bytes). Servers with the same key accept each
 // other's tokens, also after a restart. The default is a random key.
@@ -178,7 +203,7 @@ func WithResumeKey(key []byte) Option {
 }
 
 // New returns a handler serving the API and the web UI, authenticating
-// against the users in cfg. homes maps the home directory name of each user
+// against the users of WithUsers (or else cfg). homes maps the home directory name of each user
 // (config.User.HomeDir) to the storage holding that user's files; users that
 // share a home share its storage. Every API request operates only on the
 // storage of the authenticated user. The map is copied; the caller keeps
@@ -196,15 +221,18 @@ func New(cfg *config.Config, homes map[string]*storage.Storage, opts ...Option) 
 	for _, opt := range opts {
 		opt(s)
 	}
+	if s.users == nil {
+		s.users = userdb.NewMemory(cfg.Users)
+	}
 	s.sessions = s.state.Sessions("session", cfg.SessionTTL.Duration, s.now)
 	s.ipLimiter = s.state.Limiter("login-ip", LoginMaxFailures, LoginWindow, s.now)
 	s.pairLimiter = s.state.Limiter("login-user", LoginMaxFailures, LoginWindow, s.now)
 	// Unknown users are checked against a dummy hash with the highest cost
 	// among the configured users, so that they take as long as known ones.
 	s.dummyCost = bcrypt.DefaultCost
-	if len(cfg.Users) > 0 {
+	if users := s.users.All(); len(users) > 0 {
 		s.dummyCost = 0
-		for _, u := range cfg.Users {
+		for _, u := range users {
 			s.dummyCost = max(s.dummyCost, auth.HashCost(u.PasswordHash))
 		}
 	}
@@ -219,6 +247,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.HandleFunc("POST /api/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/me", s.authed(s.handleMe))
+	mux.HandleFunc("POST /api/password", s.authed(s.handleChangePassword))
 	mux.HandleFunc("GET /api/version", s.authed(s.handleVersion))
 	mux.HandleFunc("POST /api/version/check", s.authed(s.handleVersionCheck))
 	mux.HandleFunc("POST /api/update", s.authed(s.adminOnly(s.handleUpdate)))

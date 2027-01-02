@@ -31,6 +31,7 @@ import (
 	"github.com/aethiopicuschan/homefs/internal/cli"
 	"github.com/aethiopicuschan/homefs/internal/server"
 	"github.com/aethiopicuschan/homefs/internal/update"
+	"github.com/aethiopicuschan/homefs/internal/userdb"
 )
 
 // writeCert writes a self-signed certificate for 127.0.0.1 into dir.
@@ -548,7 +549,42 @@ func TestServeErrors(t *testing.T) {
 				p := writeFile(t, dir, "c.toml", validConfig(data, ""))
 				return []string{"serve", "-config", p}, nil
 			},
+			wantStderr: "move the users to ",
+		},
+		{
+			name: "home is a file",
+			setup: func(t *testing.T, dir string) ([]string, map[string]string) {
+				data := filepath.Join(dir, "data")
+				writeUsers(t, data, testUsers()...)
+				writeFile(t, data, "alice", "file")
+				return []string{"serve", "-config", writeFile(t, dir, "c.toml", newConfig(data, ""))}, nil
+			},
 			wantStderr: "open data directory of user alice",
+		},
+		{
+			name: "no users",
+			setup: func(t *testing.T, dir string) ([]string, map[string]string) {
+				return []string{"serve", "-config", writeFile(t, dir, "c.toml", newConfig(filepath.Join(dir, "data"), ""))}, nil
+			},
+			wantStderr: filepath.Join("data", userdb.FileName) + ` does not exist); add one with "homefs user add"`,
+		},
+		{
+			name: "empty users file",
+			setup: func(t *testing.T, dir string) ([]string, map[string]string) {
+				data := filepath.Join(dir, "data")
+				writeUsers(t, data)
+				return []string{"serve", "-config", writeFile(t, dir, "c.toml", newConfig(data, ""))}, nil
+			},
+			wantStderr: `has no users; add one with "homefs user add"`,
+		},
+		{
+			name: "broken users file",
+			setup: func(t *testing.T, dir string) ([]string, map[string]string) {
+				data := filepath.Join(dir, "data")
+				writeFile(t, data, userdb.FileName, "[[users]]\nname = 1\n")
+				return []string{"serve", "-config", writeFile(t, dir, "c.toml", newConfig(data, ""))}, nil
+			},
+			wantStderr: userdb.FileName + ": parse users",
 		},
 		{
 			// Port 1 refuses connections; the password stays out of the error.

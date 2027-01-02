@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -218,11 +217,7 @@ key_file = "/etc/key.pem"
 				assert.True(t, c.Users[0].Admin)
 				assert.False(t, c.Users[1].ReadOnly)
 				assert.False(t, c.Users[1].Admin)
-				u, ok := c.User("bob")
-				assert.True(t, ok)
-				assert.Equal(t, "bob", u.Name)
-				_, ok = c.User("carol")
-				assert.False(t, ok)
+				assert.Equal(t, "bob", c.Users[1].Name)
 			},
 		},
 		{
@@ -260,7 +255,6 @@ key_file = "/etc/key.pem"
 		{name: "public bad url", input: "data_dir = \"/d\"\n[public]\nurl = \"share.example.com\"\n" + users(""), wantErr: "must start with http"},
 		{name: "public unknown key", input: "data_dir = \"/d\"\n[public]\nport = 1\n" + users(""), wantErr: "public.port"},
 		{name: "missing data dir", input: users(""), wantErr: "data_dir is required"},
-		{name: "no users", input: "data_dir = \"/d\"\n", wantErr: "at least one"},
 		{name: "unknown key", input: "data_dir = \"/d\"\nfoo = 1\n" + users(""), wantErr: "unknown config key(s): foo"},
 		{
 			name:  "check updates explicitly on",
@@ -354,7 +348,8 @@ func TestLoad(t *testing.T) {
 	}{
 		{name: "valid", content: new("data_dir = \"/d\"\n" + users(""))},
 		{name: "missing file", wantErr: "read config"},
-		{name: "invalid includes path", content: new("data_dir = \"/d\"\n"), wantErr: "config.toml"},
+		{name: "without users", content: new("data_dir = \"/d\"\n")},
+		{name: "invalid includes path", content: new("listen = \"\"\n"), wantErr: "config.toml"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -475,7 +470,7 @@ func TestValidate(t *testing.T) {
 				c.SessionTTL.Duration = 0
 				c.Users = nil
 			},
-			wantErr: []string{"data_dir", "session_ttl", "at least one"},
+			wantErr: []string{"data_dir", "session_ttl"},
 		},
 	}
 	for _, tt := range tests {
@@ -605,33 +600,25 @@ func TestExample(t *testing.T) {
 	tests := []struct {
 		name    string
 		dataDir string
-		user    string
 		wantDir string
 	}{
-		{name: "simple", dataDir: "/home/a/HomeFS", user: "admin", wantDir: "/home/a/HomeFS"},
-		{name: "tilde", dataDir: "~/HomeFS", user: "admin", wantDir: "/home/a/HomeFS"},
-		{name: "needs escaping", dataDir: `/srv/"quoted"\dir`, user: "名前\t\x01", wantDir: `/srv/"quoted"\dir`},
+		{name: "simple", dataDir: "/home/a/HomeFS", wantDir: "/home/a/HomeFS"},
+		{name: "tilde", dataDir: "~/HomeFS", wantDir: "/home/a/HomeFS"},
+		{name: "needs escaping", dataDir: `/srv/"quoted"\dir`, wantDir: `/srv/"quoted"\dir`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			out := config.Example(tt.dataDir, tt.user, testHash)
+			out := config.Example(tt.dataDir)
 			assert.True(t, strings.HasPrefix(out, "#"))
 			c, err := config.Parse([]byte(out), env(map[string]string{"HOME": "/home/a"}))
-			if strings.ContainsFunc(tt.user, func(r rune) bool { return r < 0x20 }) {
-				// Control characters survive quoting but fail validation.
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), "control characters")
-				return
-			}
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantDir, c.DataDir)
 			assert.Equal(t, ":8080", c.Listen)
 			assert.Equal(t, 168*time.Hour, c.SessionTTL.Duration)
-			require.Len(t, c.Users, 1)
-			assert.Equal(t, tt.user, c.Users[0].Name)
-			assert.Equal(t, testHash, c.Users[0].PasswordHash)
-			assert.True(t, c.Users[0].Admin, "the first user is an admin")
+			assert.Empty(t, c.Users, "the users are kept in the users file")
+			assert.NotContains(t, out, "[[users]]")
+			assert.Contains(t, out, "data_dir/.homefs-users.toml")
 			assert.True(t, c.CheckUpdates)
 			assert.Contains(t, out, "\ncheck_updates = true\n")
 			assert.Equal(t, config.TrashConfig{Enabled: true, RetentionDays: config.DefaultTrashRetentionDays}, c.Trash)
@@ -653,7 +640,7 @@ func TestExamplePublic(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			out := config.Example("/d", "admin", testHash)
+			out := config.Example("/d")
 			if tt.uncomment {
 				lines := strings.Split(out, "\n")
 				in := false
@@ -694,38 +681,6 @@ func TestPublicConfig(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tt.wantEnabled, tt.cfg.Enabled())
 			assert.Equal(t, tt.wantBase, tt.cfg.BaseURL())
-		})
-	}
-}
-
-func TestExampleQuoting(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name    string
-		user    string
-		wantErr string
-	}{
-		{name: "quotes", user: `a"b'c`},
-		{name: "unicode", user: "ユーザー"},
-		// A backslash survives quoting, but the name cannot be a home
-		// directory; `homefs init` rejects such names up front.
-		{name: "backslash", user: `a\b`, wantErr: "set home"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			out := config.Example("/d", tt.user, testHash)
-			c, err := config.Parse([]byte(out), env(nil))
-			if tt.wantErr != "" {
-				if assert.Error(t, err) {
-					assert.Contains(t, err.Error(), tt.wantErr)
-				}
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.user, c.Users[0].Name)
-			assert.Empty(t, c.Users[0].Home)
-			assert.Contains(t, out, "# home = "+strconv.Quote(tt.user)+"\n")
 		})
 	}
 }

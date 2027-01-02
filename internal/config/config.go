@@ -231,7 +231,10 @@ type Config struct {
 	Public       PublicConfig `toml:"public"`
 	Redis        RedisConfig  `toml:"redis"`
 	Trash        TrashConfig  `toml:"trash"`
-	Users        []User       `toml:"users"`
+	// Users are the accounts of configuration files written before the
+	// users moved to the users file in data_dir (see package users). serve
+	// moves them there and then ignores them.
+	Users []User `toml:"users"`
 }
 
 // TrashConfig controls the trash.
@@ -249,16 +252,6 @@ type TrashConfig struct {
 // kept until deleted by hand.
 func (t TrashConfig) Retention() time.Duration {
 	return time.Duration(t.RetentionDays) * 24 * time.Hour
-}
-
-// User returns the user with the given name.
-func (c *Config) User(name string) (User, bool) {
-	for _, u := range c.Users {
-		if u.Name == name {
-			return u, true
-		}
-	}
-	return User{}, false
 }
 
 // Validate checks the configuration for errors.
@@ -293,28 +286,8 @@ func (c *Config) Validate() error {
 	if c.Trash.RetentionDays < 0 || c.Trash.RetentionDays > maxTrashRetentionDays {
 		errs = append(errs, fmt.Errorf("trash.retention_days must be between 0 (keep until emptied) and %d", maxTrashRetentionDays))
 	}
-	if len(c.Users) == 0 {
-		errs = append(errs, errors.New("at least one [[users]] entry is required"))
-	}
-	seen := make(map[string]bool, len(c.Users))
-	for i, u := range c.Users {
-		nameErr := ValidateUserName(u.Name)
-		if nameErr != nil {
-			errs = append(errs, fmt.Errorf("users[%d]: %w", i, nameErr))
-		} else if seen[u.Name] {
-			errs = append(errs, fmt.Errorf("users[%d]: duplicate user name %q", i, u.Name))
-		}
-		seen[u.Name] = true
-		// An invalid name is reported above; only check the home derived
-		// from it when the name itself is fine.
-		if nameErr == nil || u.Home != "" {
-			if err := validateUserHome(u); err != nil {
-				errs = append(errs, fmt.Errorf("users[%d]: %w", i, err))
-			}
-		}
-		if !strings.HasPrefix(u.PasswordHash, "$2") {
-			errs = append(errs, fmt.Errorf("users[%d]: password_hash must be a bcrypt hash (use `homefs hash-password`)", i))
-		}
+	if err := ValidateUsers(c.Users); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
@@ -459,7 +432,7 @@ func ExpandPath(p string, getenv func(string) string) (string, error) {
 }
 
 // Example returns a commented example config that is valid and loadable.
-func Example(dataDir string, user string, passwordHash string) string {
+func Example(dataDir string) string {
 	var b strings.Builder
 	b.WriteString(`# homefs configuration file.
 # Search order: $HOMEFS_CONFIG, $XDG_CONFIG_HOME/homefs/config.toml,
@@ -521,24 +494,9 @@ check_updates = true
 # enabled = true
 # retention_days = 30
 
-# Users allowed to log in. Generate hashes with ` + "`homefs hash-password`" + `.
-[[users]]
+# The users are not configured here: they are kept in data_dir/.homefs-users.toml.
+# Add users with "homefs user add" and reset passwords with "homefs user passwd".
 `)
-	fmt.Fprintf(&b, "name = %s\n", quote(user))
-	fmt.Fprintf(&b, "password_hash = %s\n", quote(passwordHash))
-	b.WriteString(`read_only = false
-# Admins can update HomeFS from the web UI (see the README).
-admin = true
-
-# Each user's files live in data_dir/<home>, where home defaults to the user
-# name. Users with the same home share their files; e.g. a read-only guest
-# that can browse (but not change) the files of the user above:
-# [[users]]
-# name = "guest"
-# password_hash = "$2a$10$..."
-# read_only = true
-`)
-	fmt.Fprintf(&b, "# home = %s\n", quote(user))
 	return b.String()
 }
 

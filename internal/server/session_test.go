@@ -26,6 +26,7 @@ import (
 	"github.com/aethiopicuschan/homefs/internal/server"
 	"github.com/aethiopicuschan/homefs/internal/storage"
 	"github.com/aethiopicuschan/homefs/internal/update"
+	"github.com/aethiopicuschan/homefs/internal/userdb"
 )
 
 func sessionCookie(resp *response) *http.Cookie {
@@ -434,14 +435,15 @@ func TestRemovedUserSession(t *testing.T) {
 	tests := []struct {
 		name string
 	}{
-		{name: "user removed from config"},
+		{name: "user removed from the users file"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			e := newEnv(t)
 			c := e.writer()
-			e.cfg.Users = e.cfg.Users[1:] // drop the writer
+			// Drop the writer.
+			require.NoError(t, os.WriteFile(e.users.Path(), userdb.Format(e.cfg.Users[1:]), 0o600))
 			resp := c.get("/api/me")
 			assert.Equal(t, http.StatusUnauthorized, resp.StatusCode, tt.name)
 		})
@@ -832,19 +834,19 @@ func TestSharedHomeReadOnly(t *testing.T) {
 func TestMissingHomeStorage(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name   string
-		target string
+		name     string
+		password string
+		wantLog  string
 	}{
-		{name: "me", target: "/api/me"},
-		{name: "list", target: "/api/list"},
-		{name: "download", target: "/api/download?path=a.txt"},
+		{name: "right password", password: readerPass, wantLog: "restart homefs to let the user log in"},
+		{name: "wrong password", password: "wrong", wantLog: "login failed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			e := homesEnv(t)
-			// A configuration whose user has no storage must not fall back
-			// to another home.
+			// A user added after the start has no storage yet; logging in
+			// must neither succeed nor fall back to another home.
 			cfg := *e.cfg
 			cfg.Users = append(slices.Clone(cfg.Users), config.User{Name: "eve", PasswordHash: hashes()[readerPass]})
 			logs := &syncBuffer{}
@@ -853,12 +855,11 @@ func TestMissingHomeStorage(t *testing.T) {
 			t.Cleanup(srv.Close)
 			e2 := *e
 			e2.srv = srv
-			c := e2.loggedIn("eve", readerPass)
-			resp := c.get(tt.target)
-			assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
-			assert.Equal(t, "internal server error", resp.errorMessage())
-			assert.NotContains(t, string(resp.body), "alice-data")
-			assert.Contains(t, logs.String(), "no storage for the home of the user")
+			c := e2.client()
+			resp := c.postJSON("/api/login", map[string]string{"username": "eve", "password": tt.password})
+			assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+			assert.Contains(t, logs.String(), tt.wantLog)
+			assert.Equal(t, http.StatusUnauthorized, c.get("/api/me").StatusCode)
 		})
 	}
 }

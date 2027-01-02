@@ -24,6 +24,7 @@ import (
 	"github.com/aethiopicuschan/homefs/internal/share"
 	"github.com/aethiopicuschan/homefs/internal/storage"
 	"github.com/aethiopicuschan/homefs/internal/update"
+	"github.com/aethiopicuschan/homefs/internal/userdb"
 )
 
 const (
@@ -101,7 +102,24 @@ func (a *app) runServer(ctx context.Context, args []string) (int, *update.Result
 	}
 
 	logger := slog.New(slog.NewTextHandler(a.stderr, nil))
-	homes, err := openHomes(cfg)
+	// Configuration files of older versions have the users; they move to
+	// the users file in data_dir.
+	moved, err := a.migrateUsers(path, cfg)
+	if err != nil {
+		return a.errorf("serve", "%v", err), nil
+	}
+	moved.log(logger)
+	db, err := userdb.Open(cfg.DataDir, logger)
+	if errors.Is(err, os.ErrNotExist) {
+		return a.errorf("serve", "no users yet (%s does not exist); add one with \"homefs user add\"", userdb.Path(cfg.DataDir)), nil
+	} else if err != nil {
+		return a.errorf("serve", "%v", err), nil
+	}
+	users := db.All()
+	if len(users) == 0 {
+		return a.errorf("serve", "%s has no users; add one with \"homefs user add\"", db.Path()), nil
+	}
+	homes, err := openHomes(cfg.DataDir, users)
 	defer func() {
 		for _, st := range homes {
 			_ = st.Close()
@@ -110,7 +128,7 @@ func (a *app) runServer(ctx context.Context, args []string) (int, *update.Result
 	if err != nil {
 		return a.errorf("serve", "%v", err), nil
 	}
-	warnOrphans(cfg, logger)
+	warnOrphans(cfg.DataDir, users, logger)
 
 	// Remove upload leftovers of earlier crashes, at startup and then daily.
 	sweepCtx, stopSweep := context.WithCancel(ctx)
@@ -170,7 +188,7 @@ func (a *app) runServer(ctx context.Context, args []string) (int, *update.Result
 		update.WithGetenv(a.getenv),
 		update.WithRequestFile(requestFile),
 	}, a.updateOptions...)...)
-	if slices.ContainsFunc(cfg.Users, func(u config.User) bool { return u.Admin }) {
+	if slices.ContainsFunc(users, func(u config.User) bool { return u.Admin }) {
 		if err := updater.Supported(); err != nil {
 			logger.Info("updating from the web UI is unavailable", "reason", err)
 		} else if requestFile != "" {
@@ -185,8 +203,14 @@ func (a *app) runServer(ctx context.Context, args []string) (int, *update.Result
 		default:
 		}
 	}
+	var configUsers string
+	if moved.left != nil {
+		configUsers = path
+	}
 	handler := server.New(cfg, homes, append([]server.Option{
 		server.WithLogger(logger),
+		server.WithUsers(db),
+		server.WithConfigUsers(configUsers),
 		server.WithShares(shares),
 		server.WithVersion(current),
 		server.WithUpdateChecker(checker),
@@ -331,14 +355,14 @@ func isLoopback(addr net.Addr) bool {
 // openHomes opens (creating them if needed) the home directory of every
 // user below data_dir, one storage per distinct home. On error, the storages
 // opened so far are returned too, so that the caller can close them.
-func openHomes(cfg *config.Config) (map[string]*storage.Storage, error) {
+func openHomes(dataDir string, users []config.User) (map[string]*storage.Storage, error) {
 	homes := make(map[string]*storage.Storage)
-	for _, u := range cfg.Users {
+	for _, u := range users {
 		home := u.HomeDir()
 		if _, ok := homes[home]; ok {
 			continue
 		}
-		st, err := storage.Open(filepath.Join(cfg.DataDir, home))
+		st, err := storage.Open(filepath.Join(dataDir, home))
 		if err != nil {
 			return homes, fmt.Errorf("open data directory of user %s: %w", u.Name, err)
 		}
@@ -350,14 +374,14 @@ func openHomes(cfg *config.Config) (map[string]*storage.Storage, error) {
 // warnOrphans logs a warning if data_dir contains entries that are not the
 // home of any user, such as files stored there before homes were per user.
 // Nothing is moved.
-func warnOrphans(cfg *config.Config, logger *slog.Logger) {
-	des, err := os.ReadDir(cfg.DataDir)
+func warnOrphans(dataDir string, users []config.User, logger *slog.Logger) {
+	des, err := os.ReadDir(dataDir)
 	if err != nil {
-		logger.Warn("cannot read data directory", "data_dir", cfg.DataDir, "error", err)
+		logger.Warn("cannot read data directory", "data_dir", dataDir, "error", err)
 		return
 	}
-	known := make(map[string]bool, len(cfg.Users))
-	for _, u := range cfg.Users {
+	known := make(map[string]bool, len(users))
+	for _, u := range users {
 		known[u.HomeDir()] = true
 	}
 	var orphans []string
@@ -377,7 +401,7 @@ func warnOrphans(cfg *config.Config, logger *slog.Logger) {
 	listed := orphans[:min(len(orphans), maxListedOrphans)]
 	logger.Warn("data_dir contains entries that are not the home of any user; "+
 		"files directly in data_dir are no longer visible, move them into data_dir/<home>/ of the user they belong to",
-		"data_dir", cfg.DataDir,
+		"data_dir", dataDir,
 		"count", len(orphans),
 		"entries", strings.Join(listed, ", "),
 	)

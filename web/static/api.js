@@ -96,9 +96,19 @@ export const logout = () =>
 /**
  * GET /api/me -> {username, readOnly, admin, selfUpdate,
  * selfUpdateUnavailable, maxUploadSize, publicURL, publicEnabled,
- * sessionsPersist, trashEnabled, trashRetentionDays}.
+ * sessionsPersist, trashEnabled, trashRetentionDays, configUsers}.
+ * configUsers is, for admins, the configuration file that still has
+ * [[users]] entries ("" if none).
  */
 export const me = () => request("GET", "api/me", { authHandler: false });
+
+/**
+ * POST /api/password {current, new} -> 204 with a new session cookie; every
+ * other session of the user ends. 403 if current is wrong, 400 if new is
+ * empty, too long or unchanged, 429 after too many wrong attempts.
+ */
+export const changePassword = (current, next) =>
+	request("POST", "api/password", { body: { current, new: next } });
 
 /**
  * GET /api/version -> {current, latest}: the running release (or "dev") and

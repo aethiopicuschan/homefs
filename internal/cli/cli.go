@@ -120,9 +120,10 @@ Usage:
 
 Commands:
   serve          Run the server (default command).
-  init           Create a configuration file with a first user.
-  user add       Add a user to the configuration file.
-  hash-password  Read a password and print its bcrypt hash for [[users]].
+  init           Create a configuration file and a first user.
+  user add       Add a user.
+  user passwd    Set the password of a user.
+  hash-password  Read a password and print its bcrypt hash.
   check-config   Load and validate the configuration file.
   update         Replace this binary with the latest release (Linux only).
   version        Print the version.

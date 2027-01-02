@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,6 +31,7 @@ import (
 	"github.com/aethiopicuschan/homefs/internal/share"
 	"github.com/aethiopicuschan/homefs/internal/storage"
 	"github.com/aethiopicuschan/homefs/internal/update"
+	"github.com/aethiopicuschan/homefs/internal/userdb"
 )
 
 const (
@@ -80,6 +82,8 @@ type testEnv struct {
 	st    *storage.Storage
 	homes map[string]*storage.Storage
 	cfg   *config.Config
+	// users is the users file of the server, in dataDir.
+	users *userdb.File
 	h     *server.Server
 	srv   *httptest.Server
 	// public serves the public handler of h.
@@ -142,9 +146,9 @@ func newEnvWithOptions(t *testing.T, opts []server.Option, modify ...func(*confi
 		t.Cleanup(func() { _ = st.Close() })
 		homes[u.HomeDir()] = st
 	}
-	writer, ok := cfg.User(writerName)
-	if !ok {
-		writer = cfg.Users[0]
+	writer := cfg.Users[0]
+	if i := slices.IndexFunc(cfg.Users, func(u config.User) bool { return u.Name == writerName }); i >= 0 {
+		writer = cfg.Users[i]
 	}
 	dir := filepath.Join(dataDir, writer.HomeDir())
 	st := homes[writer.HomeDir()]
@@ -152,8 +156,13 @@ func newEnvWithOptions(t *testing.T, opts []server.Option, modify ...func(*confi
 	logs := &syncBuffer{}
 	shares, err := share.Open(filepath.Join(dataDir, share.FileName), c.Now)
 	require.NoError(t, err)
+	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	require.NoError(t, userdb.Create(dataDir, cfg.Users))
+	users, err := userdb.Open(dataDir, logger)
+	require.NoError(t, err)
 	h := server.New(cfg, homes, append([]server.Option{
-		server.WithLogger(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))),
+		server.WithLogger(logger),
+		server.WithUsers(users),
 		server.WithClock(c.Now),
 		server.WithShares(shares),
 		server.WithShareHashCost(bcrypt.MinCost),
@@ -163,7 +172,7 @@ func newEnvWithOptions(t *testing.T, opts []server.Option, modify ...func(*confi
 	public := httptest.NewServer(h.PublicHandler())
 	t.Cleanup(public.Close)
 	return &testEnv{
-		t: t, dataDir: dataDir, dir: dir, st: st, homes: homes, cfg: cfg, h: h, srv: srv,
+		t: t, dataDir: dataDir, dir: dir, st: st, homes: homes, cfg: cfg, users: users, h: h, srv: srv,
 		public: public, shares: shares, clock: c, logs: logs,
 	}
 }

@@ -56,7 +56,6 @@ func RunWithHooks(ctx context.Context, args []string, stdin io.Reader, stdout, s
 var (
 	ResolveVersion = resolveVersion
 	WriteConfig    = writeConfig
-	ReplaceFile    = replaceFile
 	ExecSelf       = execSelf
 )
 
