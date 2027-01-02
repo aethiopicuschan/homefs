@@ -40,8 +40,9 @@ jobs:
               - '.goimportsruler.json'
               - '.purego.yaml'
               - '.github/workflows/ci.yaml'
-              # Embedded in the binary and checked by TestUpToDate.
+              # Embedded in the binary and checked by the licenses step.
               - 'internal/licenses/generated/**'
+              - 'LICENSE'
             web:
               - 'web/**'
             shell:
@@ -144,6 +145,10 @@ jobs:
       # ---- Go mod verify
       - name: Go mod verify check
         run: go mod verify
+
+      # ---- Licenses shown in the web UI
+      - name: Licenses up-to-date check
+        run: go run ./internal/licenses/gen -check
 
   # =========================================================
   # 4. Go test (only if lint passed)

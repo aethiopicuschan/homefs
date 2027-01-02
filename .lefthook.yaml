@@ -11,6 +11,8 @@ pre-commit:
       run: go mod tidy -diff
     go-mod-verify:
       run: go mod verify > /dev/null
+    licenses:
+      run: go run ./internal/licenses/gen -check
     go-fmt:
       run: |
         unformatted=$(find . -type f -name '*.go' -exec gofmt -l {} +)
