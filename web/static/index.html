@@ -117,19 +117,13 @@
                         ><span class="brand-version-icon" data-icon="up"></span
                         ><span class="brand-version-text"></span>
                     </button>
-                    <!-- On small screens only the icon shows, with a tooltip;
-                         the text stays the accessible name. -->
                     <button
                         id="licenses-btn"
-                        class="brand-pill brand-licenses has-tooltip tooltip-below"
+                        class="brand-pill brand-licenses"
                         type="button"
                         aria-haspopup="dialog"
-                        data-i18n-tooltip="licensesTitle"
                     >
-                        <span class="brand-licenses-icon" data-icon="info"></span
-                        ><span class="brand-licenses-text" data-i18n="licenses"
-                            >Licenses</span
-                        >
+                        <span data-i18n="licenses">Licenses</span>
                     </button>
                 </div>
                 <search class="search">
@@ -186,26 +180,24 @@
                         <span data-icon="trash"></span
                         ><span class="label" data-i18n="trash">Trash</span>
                     </button>
-                    <span class="user">
-                        <span id="user-name" class="user-name"></span
-                        ><span
-                            id="user-read-only"
-                            class="ro-badge"
-                            data-i18n="readOnlyShort"
-                            data-i18n-title="readOnlyUser"
-                            hidden
-                            >Read-only</span
-                        >
-                    </span>
                     <button
-                        id="logout-btn"
-                        class="btn ghost has-tooltip tooltip-below"
+                        id="account-btn"
+                        class="user has-tooltip tooltip-below"
                         type="button"
-                        data-i18n-tooltip="logout"
-                        data-i18n-label="logout"
+                        aria-haspopup="dialog"
+                        data-i18n-tooltip="account"
                     >
-                        <span data-icon="logout"></span
-                        ><span class="label" data-i18n="logout">Log out</span>
+                        <span class="user-text"
+                            ><span id="user-name" class="user-name"></span
+                            ><span
+                                id="user-read-only"
+                                class="ro-badge"
+                                data-i18n="readOnlyShort"
+                                data-i18n-title="readOnlyUser"
+                                hidden
+                                >Read-only</span
+                            ></span
+                        ><span class="user-chevron" data-icon="chevronDown"></span>
                     </button>
                 </div>
             </header>
@@ -343,6 +335,34 @@
 
             <!-- Shown while the disk is nearly full and the trash holds
                  files (see loadUsage). -->
+            <div
+                id="config-users-banner"
+                class="space-banner"
+                role="status"
+                hidden
+            >
+                <span class="space-banner-icon" data-icon="alert"></span>
+                <span id="config-users-info" class="space-info"></span>
+                <button
+                    id="config-users-restart"
+                    class="btn small"
+                    type="button"
+                    data-i18n="restartNow"
+                    hidden
+                >
+                    Restart
+                </button>
+                <button
+                    id="config-users-dismiss"
+                    class="icon-btn small"
+                    type="button"
+                    data-i18n-label="dismiss"
+                    data-i18n-title="dismiss"
+                >
+                    <span data-icon="close"></span>
+                </button>
+            </div>
+
             <div id="space-banner" class="space-banner" role="status" hidden>
                 <span class="space-banner-icon" data-icon="alert"></span>
                 <span id="space-info" class="space-info"></span>

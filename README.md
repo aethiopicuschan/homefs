@@ -25,7 +25,7 @@ The installer asks what to do and changes nothing before you confirm. The questi
 - **Set HomeFS up as a systemd service** (recommended). This does the steps of [systemd](#systemd) for you:
   1. Installs `/usr/local/bin/homefs`.
   2. Creates the system user `homefs`.
-  3. Creates `/etc/homefs/config.toml` with a first admin user. It asks for the user's name, the port and the password; an existing file is kept.
+  3. Creates `/etc/homefs/config.toml`, and a first admin user in `/var/lib/homefs/.homefs-users.toml`. It asks for the user's name, the port and the password; an existing configuration is kept.
   4. Installs the units, then enables and starts them. You choose whether admins may [update from the web UI](#from-the-web-ui-admins); without that, only `homefs.service` is installed and the button is turned off.
 - **Install only the binary** to `/usr/local/bin/homefs`, then continue with the [Quick start](#quick-start).
 - With HomeFS already installed: **update** it to the release of the installer (restarting `homefs.service` if it runs), or **uninstall** it. Uninstalling removes the binary and the units, but keeps `/etc/homefs`, `/var/lib/homefs` and the user `homefs`.
@@ -65,37 +65,23 @@ Images for `linux/amd64` and `linux/arm64` are published on Docker Hub as [`aeth
 ```sh
 docker pull aethiopicuschan/homefs:latest
 docker run --rm aethiopicuschan/homefs:latest version
-printf '%s\n' 'your-password' | docker run --rm -i aethiopicuschan/homefs:latest hash-password
 ```
 
 To run the published image with the `compose.yaml` of this repository instead of building it, replace `build: .` with `image: aethiopicuschan/homefs:latest` (or a fixed version such as `aethiopicuschan/homefs:0.1.2`). The license texts of HomeFS, the Go standard library and the Go modules compiled into it are in `/usr/share/licenses/homefs` inside the image.
 
-Whether you use the published image or build it yourself, create `config/config.toml` next to `compose.yaml`. Set `data_dir = "/data"` and add at least one `[[users]]` entry. The host-side `config` directory is mounted read-only at `/config`, so its location is the same on Linux, macOS, and Windows.
+Whether you use the published image or build it yourself, create `config/config.toml` next to `compose.yaml` with `data_dir = "/data"`. The host-side `config` directory is mounted read-only at `/config`, so its location is the same on Linux, macOS, and Windows. The users are kept in the data volume (`/data/.homefs-users.toml`, see [Users and passwords](#users-and-passwords)), so add the first one with the image itself:
 
 ```sh
-docker compose up --build
+mkdir -p config
+printf '%s\n' 'data_dir = "/data"' > config/config.toml
+docker compose build   # not needed with `image: aethiopicuschan/homefs:...`
+docker compose run --rm --no-deps homefs user add -admin admin   # asks for the password twice
+docker compose up -d
 ```
 
 Uploaded files are stored in the Docker-managed `homefs-data` volume, one directory per user (`/data/<user>` inside the container, see [Users and their files](#users-and-their-files)).
 
-To create the configuration file for Docker, generate a password hash with the image itself and write `config/config.toml` by hand:
-
-```sh
-mkdir -p config
-docker compose build   # not needed with `image: aethiopicuschan/homefs:...`
-printf '%s\n' 'your-password' | docker compose run --rm -T --no-deps homefs hash-password
-```
-
-```toml
-# config/config.toml
-data_dir = "/data"
-
-[[users]]
-name = "admin"
-password_hash = "$2a$10$..." # output of hash-password
-```
-
-The image runs as UID/GID 10001 and listens on port 8080. Check the file with `docker compose run --rm --no-deps homefs check-config`. The configuration is mounted read-only, so `homefs user add` cannot change it from inside the container; add users with `hash-password` and edit the file on the host instead.
+The image runs as UID/GID 10001 and listens on port 8080. Check the setup with `docker compose run --rm --no-deps homefs check-config`. Add more users the same way (`docker compose run --rm --no-deps homefs user add <name>`, then `docker compose restart homefs` or "Restart server" in the web UI), and reset a forgotten password with `docker compose run --rm --no-deps homefs user passwd <name>`, which applies at once. A `config.toml` of an older version that still has `[[users]]` entries keeps working: HomeFS copies them to the volume at startup and, since the file is read-only, asks admins in the log and the web UI to delete them.
 
 The web UI shows when a new release is available, but a container cannot update itself (the image sets `HOMEFS_DISABLE_SELF_UPDATE=1`). Pull the new image instead: `docker compose pull && docker compose up -d` (with `build: .`, check out the new release and run `docker compose up -d --build`). See [Updating](#updating).
 
@@ -110,7 +96,7 @@ The web UI shows when a new release is available, but a container cannot update 
 - Disk usage display.
 - A notice in the web UI when a new release is published, and for admins an "Update now" button that installs it (see [Updating](#updating)).
 - Share links for single files, with optional expiry, password and download limit. A separate public-only listener lets you share them over the Internet through Cloudflare Tunnel or Tailscale Funnel without exposing HomeFS itself.
-- Multiple users with bcrypt-hashed passwords. Each user has their own files; users can also share a directory, e.g. with a read-only guest.
+- Multiple users with bcrypt-hashed passwords, who can change their own password in the web UI. Admins can restart the server from the web UI, e.g. after editing the configuration. Each user has their own files; users can also share a directory, e.g. with a read-only guest.
 - Optionally, sessions in [Redis](#sessions-in-redis), so that restarts and updates sign nobody out and several instances can share them.
 - Login rate limiting, CSRF protection, strict Content-Security-Policy, and all file access is sandboxed to the signed-in user's directory (symlinks pointing outside are not followed, so nobody can reach another user's files).
   Failed logins are limited to 5 per 15 minutes per client address and per (user name, client address) pair, so an attacker cannot lock a user out from another address.
@@ -122,7 +108,7 @@ The web UI shows when a new release is available, but a container cannot update 
 ## Quick start
 
 ```sh
-# Create ~/.config/homefs/config.toml with a first user.
+# Create ~/.config/homefs/config.toml, and a first user in the data directory.
 # You are asked for the password twice.
 homefs init
 
@@ -138,13 +124,16 @@ Then open <http://localhost:8080> and sign in.
 printf '%s\n' 'your-password' | homefs init -user alice -data /srv/homefs
 ```
 
-Add more users with `homefs user add`. It asks for the new user's password (twice on a terminal, or as one line from standard input) and appends a `[[users]]` entry to the configuration file. `-read-only` creates a user who can only browse and download, `-admin` a user who can [update HomeFS](#updating) from the web UI, `-home <dir>` sets the user's [home directory](#users-and-their-files) (e.g. to share another user's files), and `-config <file>` selects the file (otherwise the search order below is used). Flags must come before the name. Restart the server to apply the change.
+Add more users with `homefs user add`. It asks for the new user's password (twice on a terminal, or as one line from standard input) and adds the user to the [users file](#users-and-passwords). `-read-only` creates a user who can only browse and download, `-admin` a user who can [update HomeFS](#updating) from the web UI, `-home <dir>` sets the user's [home directory](#users-and-their-files) (e.g. to share another user's files), and `-config <file>` selects the configuration file, which tells where `data_dir` is (otherwise the search order below is used). Flags must come before the name. Restart the server to let the new user log in (admins can do that in the web UI, see [Restarting from the web UI](#restarting-from-the-web-ui)).
 
 ```sh
 homefs user add bob                        # files in <data_dir>/bob
 homefs user add -read-only -home bob guest # browses bob's files, read-only
 homefs user add -admin carol               # may update HomeFS from the web UI
+homefs user passwd bob                     # set a new password for bob
 ```
+
+Users change their own password in the account menu of the web UI (click the user name in the header).
 
 ## Usage
 
@@ -156,10 +145,11 @@ homefs <command> [flags]
 | Command         | Description                                                                                     |
 | --------------- | ----------------------------------------------------------------------------------------------- |
 | `serve`         | Run the server. This is the default when no command is given.                                   |
-| `init`          | Create a configuration file with a first user.                                                  |
-| `user add`      | Add a user to the configuration file (`-read-only`, `-admin`, `-home <dir>`, `-config <file>`). |
-| `hash-password` | Read a password and print its bcrypt hash, for adding `[[users]]` entries.                      |
-| `check-config`  | Load and validate the configuration file and print a summary.                                   |
+| `init`          | Create a configuration file, and a first user (an admin) in the users file.                     |
+| `user add`      | Add a user (`-read-only`, `-admin`, `-home <dir>`, `-config <file>`).                           |
+| `user passwd`   | Set the password of a user, e.g. a forgotten one (`-config <file>`).                            |
+| `hash-password` | Read a password and print its bcrypt hash, for editing the users file by hand.                 |
+| `check-config`  | Load and validate the configuration file and the users file, and print a summary.               |
 | `update`        | Replace the binary with the latest release from GitHub (Linux only), see [Updating](#updating). |
 | `version`       | Print the version.                                                                              |
 | `help`          | Show the help. `homefs <command> -h` shows the flags of a command.                              |
@@ -192,7 +182,7 @@ HomeFS reads a single TOML file. Without `-config`, the first existing file of t
 3. `~/.config/homefs/config.toml`
 4. `/etc/homefs/config.toml`
 
-`homefs init` writes to the first of the first three locations that applies. The user it creates is an admin (`admin = true`).
+`homefs init` writes to the first of the first three locations that applies. The users are not part of this file: see [Users and passwords](#users-and-passwords).
 
 ```toml
 # Address to listen on. Default ":8080".
@@ -238,12 +228,19 @@ key_prefix = "homefs:"           # default "homefs:"
 [trash]
 enabled = true      # default true; false deletes files immediately
 retention_days = 30 # default 30; 0 keeps items until the trash is emptied
+```
 
-# At least one user is required. Add users with `homefs user add <name>`,
-# or generate hashes with `homefs hash-password` and edit the file by hand.
+Unknown keys are rejected so that typos are noticed. Run `homefs check-config` after editing the file. HomeFS never writes this file, except once to remove the `[[users]]` entries of an older version (see below); it may be read-only for the server. Restart the server to apply changes, e.g. with "Restart server" in the web UI (see [Restarting from the web UI](#restarting-from-the-web-ui)). Sessions are kept in memory unless [Redis](#sessions-in-redis) is configured, so a restart signs everybody out.
+
+### Users and passwords
+
+The accounts are kept in `<data_dir>/.homefs-users.toml` (mode `0600`), which the server can write, so that users can change their own passwords in the web UI. `homefs init` creates it with a first user, who is an admin; `homefs user add` adds users and `homefs user passwd` sets a new password, e.g. a forgotten one. The file is ordinary TOML and may be edited by hand (generate hashes with `homefs hash-password`):
+
+```toml
 [[users]]
 name = "alice"
 password_hash = "$2a$10$..."
+read_only = false
 admin = true     # may update HomeFS from the web UI (default false)
 
 [[users]]
@@ -253,7 +250,21 @@ read_only = true # can browse and download, but not change anything
 home = "alice"   # optional: the directory below data_dir (default: the name)
 ```
 
-Unknown keys are rejected so that typos are noticed. Run `homefs check-config` after editing the file. The file contains only password hashes, but it is created with mode `0600` anyway. `homefs user add` keeps the existing comments, the file mode and the owner, and checks the result before replacing the file. Restart the server to apply changes. Sessions are kept in memory unless [Redis](#sessions-in-redis) is configured, so a restart signs everybody out.
+- To change their password, users click their name in the header, choose "Change password" and enter the current password and the new one twice. Wrong current passwords count toward the same limits as failed logins.
+- Changing a password, in the web UI, with `homefs user passwd` or by editing the file, ends every other session of that user at once (also those kept in [Redis](#sessions-in-redis)); the browser that changed it stays signed in. A running server reads the file again when it changes, so a new password needs no restart. New users need a restart, because their home directory is opened at startup. If the file cannot be read after an edit, the server logs a warning and keeps using the users it read before.
+- When `root` runs `homefs init`, `homefs user add` or `homefs user passwd`, a new users file gets the owner of `data_dir`, and an existing one keeps its owner and mode, so that the service can still read it.
+- The file lives next to the files of the users, so a backup of `data_dir` includes it.
+
+Older versions kept the users as `[[users]]` entries in the configuration file. At startup (and with `homefs user add` and `homefs user passwd`), HomeFS copies them to the users file if it does not exist yet, and removes them from the configuration file, keeping everything else including comments. If it may not write the configuration file (as with the [systemd](#systemd) units and [Docker](#docker)), the entries stay; they are ignored from then on, and HomeFS warns about them in the log at every start and to admins in the web UI until they are deleted by hand. `homefs check-config` tells where the users are read from.
+
+### Restarting from the web UI
+
+Admins (`admin = true`) find "Restart server" in the account menu (click the user name in the header), and in the notice about `[[users]]` entries left in the configuration file. After a confirmation, HomeFS answers, stops gracefully (like on `SIGTERM`: running requests may finish for up to 10 seconds, share links are saved) and executes its binary again with the same arguments and environment, in the same process, so that systemd and Docker keep tracking it. The configuration file, the users file and the certificates are read again, as on any start. The web UI waits for the new process and reloads the page.
+
+- The restart signs everybody out unless sessions are kept in [Redis](#sessions-in-redis), and cancels running uploads and downloads; the confirmation says so.
+- It only works on Linux. The account menu of admins tells why it is unavailable otherwise. Nothing needs to be set up: it works with the [systemd](#systemd) units, in [Docker](#docker) and when HomeFS runs by hand.
+- Before restarting, HomeFS checks what a start would read: the configuration file (with the `-config`, `-listen` and `-data` flags it runs with), the users file and the TLS certificate. If the server would not start again, e.g. because of an error in the edited configuration, it refuses, keeps running, and the web UI shows the error. Only errors after that check (e.g. the listen address is taken) make the new process exit like on any start; with the systemd units, `Restart=on-failure` starts it again every 5 seconds.
+- The API is `POST /api/restart` (admins only, with the `X-HomeFS-Request: 1` header), which answers `202`, or `409` with the error if the server would not start again.
 
 ### Sessions in Redis
 
@@ -266,7 +277,7 @@ url = "redis://localhost:6379/0"
 ```
 
 - `url` is `redis://[user:password@]host[:port][/db]`, `rediss://...` for TLS, or `unix:///path/to/redis.sock[?db=N]`. The password is never logged or printed by `check-config`; the configuration file is created with mode `0600` (`0640` for the [systemd](#systemd) setup).
-- Every key starts with `key_prefix`, so that several HomeFS instances or other applications can share a server. HomeFS instances with the same Redis and prefix share their sessions; give them the same `[[users]]` and `data_dir` too.
+- Every key starts with `key_prefix`, so that several HomeFS instances or other applications can share a server. HomeFS instances with the same Redis and prefix share their sessions; give them the same `data_dir` too (which holds the users).
 - Keys contain only SHA-256 digests of session tokens, user names and client addresses, and every key but the resume token key (`<key_prefix>secret:resume-key`) expires on its own: sessions after `session_ttl`, failure counters 15 minutes after the last failure. Deleting the resume token key only invalidates download resumptions that are in progress. The share links themselves stay in `data_dir`.
 - HomeFS does not start while Redis cannot be reached. If Redis goes down while it runs, signing in, the web UI and unlocking shares answer `503 Service Unavailable` (access is denied rather than granted without Redis) until it is back; sessions are not lost. Share links without a password keep working.
 - Without `[redis]`, HomeFS makes no connection to Redis at all.
@@ -303,11 +314,12 @@ retention_days = 30 # items are deleted for good after this many days; 0 keeps t
 
 Every user has a home directory below `data_dir` and only sees the files in it: `alice` works in `<data_dir>/alice`, `bob` in `<data_dir>/bob`. HomeFS creates the directories at startup. Paths with `..`, absolute paths and symbolic links cannot leave the home, so users cannot see or change each other's files.
 
-The optional `home` key of a `[[users]]` entry sets the directory name (the default is the user name). It must be a single directory name: no `/` or `\`, not `.` or `..`, and not starting with `.homefs-`. A user name that is not a valid directory name (e.g. `a/b`) requires `home`.
+The optional `home` key of a user in the [users file](#users-and-passwords) sets the directory name (the default is the user name). It must be a single directory name: no `/` or `\`, not `.` or `..`, and not starting with `.homefs-`. A user name that is not a valid directory name (e.g. `a/b`) requires `home`.
 
 Users with the same `home` share the same files. A typical use is a read-only guest who can browse and download, but not change, the files of another user:
 
 ```toml
+# <data_dir>/.homefs-users.toml
 [[users]]
 name = "alice"
 password_hash = "$2a$10$..."
@@ -319,7 +331,7 @@ read_only = true
 home = "alice" # sees alice's files
 ```
 
-The same with the CLI: `homefs user add -read-only -home alice family`. `homefs check-config` prints the home of every user.
+The same with the CLI, which needs no editing: `homefs user add -read-only -home alice family`. `homefs check-config` prints the home of every user.
 
 ### Upgrading from a version with a single shared directory
 
@@ -496,6 +508,7 @@ The example units in [`contrib/`](contrib/) run HomeFS as a dedicated `homefs` u
 sudo install -m 0755 homefs /usr/local/bin/homefs
 sudo useradd --system --home-dir /var/lib/homefs --shell /usr/sbin/nologin homefs
 sudo install -d -o root -g homefs -m 0750 /etc/homefs
+sudo install -d -o homefs -g homefs -m 0750 /var/lib/homefs
 printf '%s\n' 'your-password' | sudo homefs init -config /etc/homefs/config.toml -data /var/lib/homefs -user admin
 sudo chgrp homefs /etc/homefs/config.toml && sudo chmod 0640 /etc/homefs/config.toml
 sudo install -m 0644 contrib/homefs.service contrib/homefs-update.service contrib/homefs-update.path /etc/systemd/system/
@@ -504,7 +517,7 @@ sudo systemctl enable --now homefs.service homefs-update.path
 journalctl -u homefs -f
 ```
 
-To add a user later, run `sudo homefs user add -config /etc/homefs/config.toml <name>` and then `sudo systemctl restart homefs`. The file keeps its `root:homefs` owner and `0640` mode.
+`homefs init` puts the first user into `/var/lib/homefs/.homefs-users.toml`, owned by `homefs` like the directory. To add a user later, run `sudo homefs user add -config /etc/homefs/config.toml <name>` and then `sudo systemctl restart homefs`; to reset a password, `sudo homefs user passwd -config /etc/homefs/config.toml <name>` (no restart needed). The configuration keeps its `root:homefs` owner and `0640` mode, and the service cannot change it.
 
 ### How updates from the web UI work with these units
 

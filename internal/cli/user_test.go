@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/aethiopicuschan/homefs/internal/cli"
 	"github.com/aethiopicuschan/homefs/internal/config"
+	"github.com/aethiopicuschan/homefs/internal/userdb"
 )
 
 // countingReader returns a password reader that records its calls.
@@ -31,96 +31,68 @@ func countingReader(calls *atomic.Int32, prompts *atomic.Value, pw string, err e
 
 func TestUserAdd(t *testing.T) {
 	t.Parallel()
-	const comment = "# my precious comment\n"
 	tests := []struct {
 		name     string
-		mode     os.FileMode
-		symlink  bool
 		args     func(path string) []string
 		vars     func(home, path string) map[string]string
 		wantUser config.User
 	}{
 		{
 			name:     "default search path",
-			mode:     0o600,
 			args:     func(string) []string { return []string{"bob"} },
 			vars:     func(home, _ string) map[string]string { return map[string]string{"HOME": home} },
 			wantUser: config.User{Name: "bob"},
 		},
 		{
 			name:     "read only",
-			mode:     0o600,
 			args:     func(string) []string { return []string{"-read-only", "carol"} },
 			vars:     func(home, _ string) map[string]string { return map[string]string{"HOME": home} },
 			wantUser: config.User{Name: "carol", ReadOnly: true},
 		},
 		{
 			name:     "config flag",
-			mode:     0o600,
 			args:     func(path string) []string { return []string{"-config", path, "dave"} },
 			vars:     func(string, string) map[string]string { return map[string]string{} },
 			wantUser: config.User{Name: "dave"},
 		},
 		{
 			name:     "HOMEFS_CONFIG",
-			mode:     0o600,
 			args:     func(string) []string { return []string{"erin"} },
 			vars:     func(_, path string) map[string]string { return map[string]string{"HOMEFS_CONFIG": path} },
 			wantUser: config.User{Name: "erin"},
 		},
 		{
-			name:     "group readable mode kept",
-			mode:     0o640,
-			args:     func(path string) []string { return []string{"-config", path, "-read-only", "frank"} },
-			vars:     func(string, string) map[string]string { return map[string]string{} },
-			wantUser: config.User{Name: "frank", ReadOnly: true},
-		},
-		{
-			name:     "symlinked config",
-			mode:     0o640,
-			symlink:  true,
-			args:     func(string) []string { return []string{"grace"} },
-			vars:     func(home, _ string) map[string]string { return map[string]string{"HOME": home} },
-			wantUser: config.User{Name: "grace"},
-		},
-		{
 			name:     "special characters",
-			mode:     0o600,
 			args:     func(string) []string { return []string{"-home", "花子", `花子 "the" \ admin`} },
 			vars:     func(home, _ string) map[string]string { return map[string]string{"HOME": home} },
 			wantUser: config.User{Name: `花子 "the" \ admin`, Home: "花子"},
 		},
 		{
 			name:     "unicode name as home",
-			mode:     0o600,
 			args:     func(string) []string { return []string{`太郎 "t"`} },
 			vars:     func(home, _ string) map[string]string { return map[string]string{"HOME": home} },
 			wantUser: config.User{Name: `太郎 "t"`},
 		},
 		{
 			name:     "shared home",
-			mode:     0o600,
 			args:     func(string) []string { return []string{"-read-only", "-home", "alice", "viewer"} },
 			vars:     func(home, _ string) map[string]string { return map[string]string{"HOME": home} },
 			wantUser: config.User{Name: "viewer", ReadOnly: true, Home: "alice"},
 		},
 		{
 			name:     "admin",
-			mode:     0o600,
 			args:     func(string) []string { return []string{"-admin", "root"} },
 			vars:     func(home, _ string) map[string]string { return map[string]string{"HOME": home} },
 			wantUser: config.User{Name: "root", Admin: true},
 		},
 		{
 			name:     "read-only admin",
-			mode:     0o600,
 			args:     func(string) []string { return []string{"-read-only", "-admin=true", "ops"} },
 			vars:     func(home, _ string) map[string]string { return map[string]string{"HOME": home} },
 			wantUser: config.User{Name: "ops", ReadOnly: true, Admin: true},
 		},
 		{
 			name:     "admin false",
-			mode:     0o600,
 			args:     func(string) []string { return []string{"-admin=false", "erin"} },
 			vars:     func(home, _ string) map[string]string { return map[string]string{"HOME": home} },
 			wantUser: config.User{Name: "erin"},
@@ -130,19 +102,11 @@ func TestUserAdd(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			home := t.TempDir()
-			path := filepath.Join(home, ".config", "homefs", "config.toml")
-			content := comment + validConfig(filepath.Join(home, "data"), "")
-			target := path
-			if tt.symlink {
-				target = writeFile(t, home, "real/config.toml", content)
-				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-				require.NoError(t, os.Symlink(target, path))
-			} else {
-				writeFile(t, home, ".config/homefs/config.toml", content)
-			}
-			require.NoError(t, os.Chmod(target, tt.mode))
-			before, err := os.Stat(target)
-			require.NoError(t, err)
+			data := filepath.Join(home, "data")
+			content := newConfig(data, "")
+			path := writeFile(t, home, ".config/homefs/config.toml", content)
+			usersPath := writeUsers(t, data, testUsers()...)
+			require.NoError(t, os.Chmod(usersPath, 0o640))
 
 			var calls atomic.Int32
 			var prompts atomic.Value
@@ -152,50 +116,34 @@ func TestUserAdd(t *testing.T) {
 			require.Equal(t, 0, res.code, res.stderr)
 			assert.Equal(t, int32(1), calls.Load())
 			assert.Equal(t, "Password for "+tt.wantUser.Name+": ", prompts.Load())
-			assert.Equal(t, "Added user "+tt.wantUser.Name+" to "+path+"\nFiles: "+
-				filepath.Join(home, "data", tt.wantUser.HomeDir())+"\nRestart homefs to apply the change.\n", res.stdout)
+			assert.Equal(t, "Added user "+tt.wantUser.Name+" to "+usersPath+"\nFiles: "+
+				filepath.Join(data, tt.wantUser.HomeDir())+"\nRestart homefs to let "+tt.wantUser.Name+" log in.\n", res.stdout)
+			assert.Empty(t, res.stderr)
 			assert.NotContains(t, res.stdout+res.stderr, testPassword)
 
-			// The link (if any) is kept, and the file keeps mode and owner.
-			li, err := os.Lstat(path)
+			// The configuration is not touched; the users file keeps its mode.
+			got, err := os.ReadFile(path)
 			require.NoError(t, err)
-			assert.Equal(t, tt.symlink, li.Mode()&os.ModeSymlink != 0)
-			after, err := os.Stat(target)
+			assert.Equal(t, content, string(got))
+			fi, err := os.Stat(usersPath)
 			require.NoError(t, err)
-			assert.Equal(t, tt.mode, after.Mode().Perm())
-			assert.Equal(t, before.Sys().(*syscall.Stat_t).Uid, after.Sys().(*syscall.Stat_t).Uid)
-			assert.Equal(t, before.Sys().(*syscall.Stat_t).Gid, after.Sys().(*syscall.Stat_t).Gid)
+			assert.Equal(t, os.FileMode(0o640), fi.Mode().Perm())
+			entries, err := os.ReadDir(data)
+			require.NoError(t, err)
+			assert.Len(t, entries, 1, "no temporary files are left behind")
 
-			// No temporary files are left behind.
-			entries, err := os.ReadDir(filepath.Dir(target))
-			require.NoError(t, err)
-			assert.Len(t, entries, 1)
-
-			data, err := os.ReadFile(target)
-			require.NoError(t, err)
-			assert.True(t, strings.HasPrefix(string(data), content), "existing content and comments must be kept")
-
-			cfg, err := config.Load(path, env(vars))
-			require.NoError(t, err)
-			require.Len(t, cfg.Users, 3)
-			assert.Equal(t, "alice", cfg.Users[0].Name)
-			got := cfg.Users[2]
-			assert.Equal(t, tt.wantUser.Name, got.Name)
-			assert.Equal(t, tt.wantUser.ReadOnly, got.ReadOnly)
-			assert.Equal(t, tt.wantUser.Home, got.Home)
-			assert.Equal(t, tt.wantUser.Admin, got.Admin)
-			if !tt.wantUser.Admin {
-				assert.NotContains(t, string(data)[len(content):], "admin =", "admin is written only when set")
-			}
-			if tt.wantUser.Home == "" {
-				assert.NotContains(t, string(data)[len(content):], "home =", "home is written only when set")
-			}
-			assert.NoError(t, bcrypt.CompareHashAndPassword([]byte(got.PasswordHash), []byte(testPassword)))
+			users := readUsers(t, data)
+			require.Len(t, users, 3)
+			assert.Equal(t, testUsers(), users[:2])
+			added := users[2]
+			assert.NoError(t, bcrypt.CompareHashAndPassword([]byte(added.PasswordHash), []byte(testPassword)))
+			added.PasswordHash = ""
+			assert.Equal(t, tt.wantUser, added)
 
 			// The result passes check-config.
 			check := run(t, []string{"check-config", "-config", path}, "", env(vars), cli.Hooks{})
 			assert.Equal(t, 0, check.code, check.stderr)
-			assert.Contains(t, check.stdout, "users:           3")
+			assert.Contains(t, check.stdout, "users:           3 ("+usersPath+")")
 			mode := "read-write"
 			if tt.wantUser.ReadOnly {
 				mode = "read-only"
@@ -204,6 +152,98 @@ func TestUserAdd(t *testing.T) {
 				mode += ", admin"
 			}
 			assert.Contains(t, check.stdout, "- "+tt.wantUser.Name+" ("+mode+", home: "+tt.wantUser.HomeDir()+")\n")
+		})
+	}
+}
+
+func TestUserAddMigrates(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		// config returns the configuration file for data.
+		config func(data string) string
+		// readOnly makes the directory of the configuration read-only.
+		readOnly bool
+		// wantUsers are the names in the users file afterwards.
+		wantUsers  []string
+		wantStderr []string
+		// wantCleaned reports whether the [[users]] leave the
+		// configuration.
+		wantCleaned bool
+	}{
+		{
+			name:        "users of the configuration move",
+			config:      func(data string) string { return "# my precious comment\n" + validConfig(data, "") },
+			wantUsers:   []string{"alice", "guest", "bob"},
+			wantStderr:  []string{"Moved 2 user(s) from ", "Removed the [[users]] entries from "},
+			wantCleaned: true,
+		},
+		{
+			name:       "read-only configuration keeps them",
+			config:     func(data string) string { return validConfig(data, "") },
+			readOnly:   true,
+			wantUsers:  []string{"alice", "guest", "bob"},
+			wantStderr: []string{"Moved 2 user(s) from ", "still has [[users]] entries, which are ignored; delete them"},
+		},
+		{
+			name: "inline array",
+			config: func(data string) string {
+				return newConfig(data, `users = [{name = "alice", password_hash = "`+testHash()+`"}]`+"\n")
+			},
+			wantUsers:  []string{"alice", "bob"},
+			wantStderr: []string{"Moved 1 user(s) from ", "delete them by hand"},
+		},
+		{
+			name:        "no users yet",
+			config:      func(data string) string { return newConfig(data, "") },
+			wantUsers:   []string{"bob"},
+			wantCleaned: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if tt.readOnly && os.Geteuid() == 0 {
+				t.Skip("root can write read-only directories")
+			}
+			dir := t.TempDir()
+			data := filepath.Join(dir, "data")
+			cfgDir := filepath.Join(dir, "etc")
+			content := tt.config(data)
+			path := writeFile(t, cfgDir, "config.toml", content)
+			if tt.readOnly {
+				require.NoError(t, os.Chmod(cfgDir, 0o500))
+				t.Cleanup(func() { _ = os.Chmod(cfgDir, 0o700) })
+			}
+			res := run(t, []string{"user", "add", "-config", path, "bob"}, testPassword, env(nil), cli.Hooks{})
+			require.Equal(t, 0, res.code, res.stderr)
+			for _, s := range tt.wantStderr {
+				assert.Contains(t, res.stderr, s)
+			}
+			var names []string
+			for _, u := range readUsers(t, data) {
+				names = append(names, u.Name)
+			}
+			assert.Equal(t, tt.wantUsers, names)
+
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			cfg, err := config.Parse(got, env(nil))
+			require.NoError(t, err)
+			if tt.wantCleaned {
+				assert.Empty(t, cfg.Users)
+				assert.NotContains(t, string(got), "[[users]]")
+				rest := strings.TrimRight(strings.Split(content, "[[users]]")[0], "\n") + "\n"
+				assert.Equal(t, rest, string(got), "the rest and its comments are kept")
+			} else {
+				assert.Equal(t, content, string(got))
+			}
+
+			// The next command finds the users in the users file.
+			again := run(t, []string{"user", "add", "-config", path, "carol"}, testPassword, env(nil), cli.Hooks{})
+			require.Equal(t, 0, again.code, again.stderr)
+			assert.NotContains(t, again.stderr, "Moved")
+			assert.Len(t, readUsers(t, data), len(tt.wantUsers)+1)
 		})
 	}
 }
@@ -221,29 +261,34 @@ func TestUserAddStdinPassword(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			path := writeFile(t, dir, "config.toml", validConfig(dir, ""))
+			path := writeFile(t, dir, "config.toml", newConfig(dir, ""))
+			writeUsers(t, dir, testUsers()...)
 			res := run(t, []string{"user", "add", "-config", path, "bob"}, tt.stdin, env(nil), cli.Hooks{})
 			require.Equal(t, 0, res.code, res.stderr)
-			cfg, err := config.Load(path, env(nil))
-			require.NoError(t, err)
-			u, ok := cfg.User("bob")
-			require.True(t, ok)
-			assert.NoError(t, bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(testPassword)))
+			users := readUsers(t, dir)
+			require.Len(t, users, 3)
+			assert.Equal(t, "bob", users[2].Name)
+			assert.NoError(t, bcrypt.CompareHashAndPassword([]byte(users[2].PasswordHash), []byte(testPassword)))
 		})
 	}
 }
 
-// Placeholders in TestUserAddErrors arguments.
+// Placeholders in the arguments of TestUserErrors.
 const (
 	configArg  = "<config>"
 	missingArg = "<missing>"
 )
 
-func TestUserAddErrors(t *testing.T) {
+func TestUserErrors(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name       string
-		content    string   // written to <dir>/config.toml unless empty
+		name string
+		// content returns the configuration for data, written to
+		// <dir>/config.toml unless nil.
+		content func(data string) string
+		// users are written to the users file in data, unless nil; an
+		// empty list writes a broken file.
+		users      []config.User
 		args       []string // configArg and missingArg are replaced by paths in the test directory
 		vars       func(dir string) map[string]string
 		readErr    error
@@ -254,10 +299,11 @@ func TestUserAddErrors(t *testing.T) {
 	}{
 		{
 			name:       "duplicate user",
-			content:    validConfig("/srv", ""),
+			content:    func(data string) string { return newConfig(data, "") },
+			users:      testUsers(),
 			args:       []string{"user", "add", "-config", configArg, "alice"},
 			wantCode:   1,
-			wantStderr: []string{`homefs user add: user "alice" already exists in `},
+			wantStderr: []string{`homefs user add: user "alice" already exists in `, userdb.FileName},
 		},
 		{
 			name:       "missing config",
@@ -274,21 +320,30 @@ func TestUserAddErrors(t *testing.T) {
 		},
 		{
 			name:       "invalid existing config",
-			content:    "data_dir = \"/srv\"\n",
+			content:    func(data string) string { return newConfig(data, "max_upload_size = -1") },
 			args:       []string{"user", "add", "-config", configArg, "bob"},
 			wantCode:   1,
-			wantStderr: []string{"config.toml: invalid config", "at least one [[users]] entry is required"},
+			wantStderr: []string{"config.toml: invalid config", "max_upload_size must not be negative"},
 		},
 		{
 			name:       "unknown key in existing config",
-			content:    validConfig("/srv", "colour = 1"),
+			content:    func(data string) string { return newConfig(data, "colour = 1") },
 			args:       []string{"user", "add", "-config", configArg, "bob"},
 			wantCode:   1,
 			wantStderr: []string{"unknown config key(s): colour"},
 		},
 		{
+			name:       "broken users file",
+			content:    func(data string) string { return newConfig(data, "") },
+			users:      []config.User{},
+			args:       []string{"user", "add", "-config", configArg, "bob"},
+			wantCode:   1,
+			wantStderr: []string{"parse users"},
+		},
+		{
 			name:       "password reader error",
-			content:    validConfig("/srv", ""),
+			content:    func(data string) string { return newConfig(data, "") },
+			users:      testUsers(),
 			args:       []string{"user", "add", "-config", configArg, "bob"},
 			readErr:    errors.New("passwords do not match"),
 			wantCode:   1,
@@ -297,63 +352,48 @@ func TestUserAddErrors(t *testing.T) {
 		},
 		{
 			name:       "invalid name",
-			content:    validConfig("/srv", ""),
 			args:       []string{"user", "add", "-config", configArg, "a\tb"},
 			wantCode:   1,
 			wantStderr: []string{"invalid user name", "control characters"},
 		},
 		{
 			name:       "invalid utf-8 name",
-			content:    validConfig("/srv", ""),
 			args:       []string{"user", "add", "-config", configArg, "b\xff"},
 			wantCode:   1,
 			wantStderr: []string{"invalid user name", "valid UTF-8"},
 		},
 		{
-			name:       "inline users array",
-			content:    "data_dir = \"/srv\"\nusers = [{name = \"alice\", password_hash = \"$2a$10$abcdefghijklmnopqrstuv\"}]\n",
-			args:       []string{"user", "add", "-config", configArg, "bob"},
-			wantCode:   1,
-			wantStderr: []string{"users is defined as an inline array", "convert it to [[users]] tables"},
-		},
-		{
 			name:       "invalid home",
-			content:    validConfig("/srv", ""),
 			args:       []string{"user", "add", "-config", configArg, "-home", "../x", "bob"},
 			wantCode:   1,
 			wantStderr: []string{`invalid -home "../x"`, "single directory name"},
 		},
 		{
 			name:       "reserved home",
-			content:    validConfig("/srv", ""),
 			args:       []string{"user", "add", "-config", configArg, "-home", ".homefs-tmp-x", "bob"},
 			wantCode:   1,
 			wantStderr: []string{`invalid -home ".homefs-tmp-x"`, `must not start with ".homefs-"`},
 		},
 		{
 			name:       "dot dot home",
-			content:    validConfig("/srv", ""),
 			args:       []string{"user", "add", "-config", configArg, "-home", "..", "bob"},
 			wantCode:   1,
 			wantStderr: []string{`invalid -home ".."`},
 		},
 		{
 			name:       "name unusable as home",
-			content:    validConfig("/srv", ""),
 			args:       []string{"user", "add", "-config", configArg, "a/b"},
 			wantCode:   1,
 			wantStderr: []string{`user name "a/b" cannot be used as a directory name`, "-home"},
 		},
 		{
 			name:       "dot name without home",
-			content:    validConfig("/srv", ""),
 			args:       []string{"user", "add", "-config", configArg, "."},
 			wantCode:   1,
 			wantStderr: []string{`user name "." cannot be used as a directory name`, "-home"},
 		},
 		{
 			name:       "empty name",
-			content:    validConfig("/srv", ""),
 			args:       []string{"user", "add", "-config", configArg, ""},
 			wantCode:   1,
 			wantStderr: []string{"must not be empty"},
@@ -368,7 +408,7 @@ func TestUserAddErrors(t *testing.T) {
 			name:       "extra argument",
 			args:       []string{"user", "add", "bob", "carol"},
 			wantCode:   2,
-			wantStderr: []string{`unexpected argument "carol" (only one user can be added at a time)`, "Usage: homefs user add"},
+			wantStderr: []string{`unexpected argument "carol" (only one user at a time)`, "Usage: homefs user add"},
 		},
 		{
 			name:       "flag after name",
@@ -389,10 +429,53 @@ func TestUserAddErrors(t *testing.T) {
 			wantStderr: []string{"Usage: homefs user add [flags] <name>", "-read-only", "-admin", "-config", "-home"},
 		},
 		{
+			name:       "passwd of unknown user",
+			content:    func(data string) string { return newConfig(data, "") },
+			users:      testUsers(),
+			args:       []string{"user", "passwd", "-config", configArg, "carol"},
+			wantCode:   1,
+			wantStderr: []string{`homefs user passwd: no user "carol" in `},
+		},
+		{
+			name:       "passwd without users file",
+			content:    func(data string) string { return newConfig(data, "") },
+			args:       []string{"user", "passwd", "-config", configArg, "alice"},
+			wantCode:   1,
+			wantStderr: []string{"no users yet", `add one with "homefs user add"`},
+		},
+		{
+			name:       "passwd reader error",
+			content:    func(data string) string { return newConfig(data, "") },
+			users:      testUsers(),
+			args:       []string{"user", "passwd", "-config", configArg, "alice"},
+			readErr:    errors.New("passwords do not match"),
+			wantCode:   1,
+			wantStderr: []string{"homefs user passwd: passwords do not match"},
+			wantCalls:  1,
+		},
+		{
+			name:       "passwd missing name",
+			args:       []string{"user", "passwd"},
+			wantCode:   2,
+			wantStderr: []string{"missing user name", "Usage: homefs user passwd [flags] <name>"},
+		},
+		{
+			name:       "passwd extra argument",
+			args:       []string{"user", "passwd", "alice", "bob"},
+			wantCode:   2,
+			wantStderr: []string{`unexpected argument "bob" (only one user at a time)`},
+		},
+		{
+			name:       "passwd help",
+			args:       []string{"user", "passwd", "-h"},
+			wantCode:   0,
+			wantStderr: []string{"Usage: homefs user passwd [flags] <name>", "-config", "signs the user out everywhere"},
+		},
+		{
 			name:       "missing subcommand",
 			args:       []string{"user"},
 			wantCode:   2,
-			wantStderr: []string{"missing subcommand", "Usage: homefs user <subcommand>", "  add "},
+			wantStderr: []string{"missing subcommand", "Usage: homefs user <subcommand>", "  add ", "  passwd "},
 		},
 		{
 			name:       "unknown subcommand",
@@ -411,9 +494,22 @@ func TestUserAddErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			var path string
-			if tt.content != "" {
-				path = writeFile(t, dir, "config.toml", tt.content)
+			data := filepath.Join(dir, "data")
+			var path, content string
+			if tt.content != nil {
+				content = tt.content(data)
+				path = writeFile(t, dir, "config.toml", content)
+			}
+			var usersData []byte
+			switch {
+			case tt.users != nil && len(tt.users) == 0:
+				usersData = []byte("[[users]\n")
+				writeFile(t, data, userdb.FileName, string(usersData))
+			case tt.users != nil:
+				writeUsers(t, data, tt.users...)
+				var err error
+				usersData, err = os.ReadFile(userdb.Path(data))
+				require.NoError(t, err)
 			}
 			vars := map[string]string{}
 			if tt.vars != nil {
@@ -444,84 +540,64 @@ func TestUserAddErrors(t *testing.T) {
 			}
 			assert.Equal(t, tt.wantCalls, calls.Load(), "password reader calls")
 			if path != "" {
-				data, err := os.ReadFile(path)
+				got, err := os.ReadFile(path)
 				require.NoError(t, err)
-				assert.Equal(t, tt.content, string(data), "config must not change")
-				entries, err := os.ReadDir(dir)
+				assert.Equal(t, content, string(got), "config must not change")
+			}
+			got, err := os.ReadFile(userdb.Path(data))
+			if usersData == nil {
+				assert.ErrorIs(t, err, os.ErrNotExist, "no users file is created")
+			} else {
 				require.NoError(t, err)
-				assert.Len(t, entries, 1, "no temporary files are left behind")
+				assert.Equal(t, string(usersData), string(got), "the users file must not change")
 			}
 		})
 	}
 }
 
-func TestReplaceFile(t *testing.T) {
+func TestUserPasswd(t *testing.T) {
 	t.Parallel()
+	const newPassword = "n3w-password"
 	tests := []struct {
-		name    string
-		setup   func(t *testing.T, dir string) string
-		wantErr string
+		name string
+		// legacy puts the users into the configuration file instead of the
+		// users file.
+		legacy bool
+		user   string
+		stdin  string
 	}{
-		{
-			name:  "regular file",
-			setup: func(t *testing.T, dir string) string { return writeFile(t, dir, "c.toml", "old") },
-		},
-		{
-			name: "owner kept",
-			setup: func(t *testing.T, dir string) string {
-				p := writeFile(t, dir, "c.toml", "old")
-				if os.Geteuid() == 0 {
-					require.NoError(t, os.Chown(p, 4242, 4343))
-				}
-				return p
-			},
-		},
-		{
-			name:    "missing file",
-			setup:   func(_ *testing.T, dir string) string { return filepath.Join(dir, "nope.toml") },
-			wantErr: "no such file or directory",
-		},
-		{
-			name: "dangling symlink",
-			setup: func(t *testing.T, dir string) string {
-				p := filepath.Join(dir, "link.toml")
-				require.NoError(t, os.Symlink(filepath.Join(dir, "nope.toml"), p))
-				return p
-			},
-			wantErr: "no such file or directory",
-		},
-		{
-			name:    "directory",
-			setup:   func(_ *testing.T, dir string) string { return dir },
-			wantErr: "is not a regular file",
-		},
+		{name: "users file", user: "alice", stdin: newPassword + "\n"},
+		{name: "read-only user", user: "guest", stdin: newPassword},
+		{name: "users still in the configuration", legacy: true, user: "alice", stdin: newPassword},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			path := tt.setup(t, dir)
-			before, statErr := os.Stat(path)
-			err := cli.ReplaceFile(path, []byte("new\n"))
-			if tt.wantErr != "" {
-				if assert.Error(t, err) {
-					assert.Contains(t, err.Error(), tt.wantErr)
-				}
-				return
+			data := filepath.Join(dir, "data")
+			var path string
+			if tt.legacy {
+				path = writeFile(t, dir, "config.toml", validConfig(data, ""))
+			} else {
+				path = writeFile(t, dir, "config.toml", newConfig(data, ""))
+				writeUsers(t, data, testUsers()...)
 			}
-			require.NoError(t, statErr)
-			require.NoError(t, err)
-			data, err := os.ReadFile(path)
-			require.NoError(t, err)
-			assert.Equal(t, "new\n", string(data))
-			after, err := os.Stat(path)
-			require.NoError(t, err)
-			assert.Equal(t, before.Mode(), after.Mode())
-			assert.Equal(t, before.Sys().(*syscall.Stat_t).Uid, after.Sys().(*syscall.Stat_t).Uid)
-			assert.Equal(t, before.Sys().(*syscall.Stat_t).Gid, after.Sys().(*syscall.Stat_t).Gid)
-			entries, err := os.ReadDir(dir)
-			require.NoError(t, err)
-			assert.Len(t, entries, 1)
+			res := run(t, []string{"user", "passwd", "-config", path, tt.user}, tt.stdin, env(nil), cli.Hooks{})
+			require.Equal(t, 0, res.code, res.stderr)
+			usersPath := userdb.Path(data)
+			assert.Equal(t, "Changed the password of "+tt.user+" in "+usersPath+
+				"\nA running homefs applies it at once; "+tt.user+" is signed out everywhere.\n", res.stdout)
+			if tt.legacy {
+				assert.Contains(t, res.stderr, "Moved 2 user(s)")
+			}
+			assert.NotContains(t, res.stdout+res.stderr, newPassword)
+			for _, u := range readUsers(t, data) {
+				pw := testPassword
+				if u.Name == tt.user {
+					pw = newPassword
+				}
+				assert.NoError(t, bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(pw)), u.Name)
+			}
 		})
 	}
 }

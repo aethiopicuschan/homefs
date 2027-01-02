@@ -20,6 +20,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/aethiopicuschan/homefs/internal/cli"
+	"github.com/aethiopicuschan/homefs/internal/config"
+	"github.com/aethiopicuschan/homefs/internal/userdb"
 )
 
 // syncBuffer is a bytes.Buffer safe for concurrent writers.
@@ -79,7 +81,40 @@ func writeFile(t *testing.T, dir, name, content string) string {
 	return p
 }
 
-// validConfig returns a minimal valid configuration for dataDir.
+// newConfig returns a minimal configuration for dataDir without users, as
+// "homefs init" writes it now.
+func newConfig(dataDir string, extra string) string {
+	return `listen = "127.0.0.1:0"
+data_dir = "` + filepath.ToSlash(dataDir) + `"
+` + extra
+}
+
+// testUsers are the users of validConfig.
+func testUsers() []config.User {
+	return []config.User{
+		{Name: "alice", PasswordHash: testHash()},
+		{Name: "guest", PasswordHash: testHash(), ReadOnly: true},
+	}
+}
+
+// writeUsers creates the users file in dataDir holding users.
+func writeUsers(t *testing.T, dataDir string, users ...config.User) string {
+	t.Helper()
+	require.NoError(t, userdb.Create(dataDir, users))
+	return userdb.Path(dataDir)
+}
+
+// readUsers returns the users in the users file of dataDir.
+func readUsers(t *testing.T, dataDir string) []config.User {
+	t.Helper()
+	users, err := userdb.Read(userdb.Path(dataDir))
+	require.NoError(t, err)
+	return users
+}
+
+// validConfig returns a minimal valid configuration for dataDir with the
+// users alice and guest (read-only) in it, as older versions wrote it; serve
+// moves them to the users file.
 func validConfig(dataDir string, extra string) string {
 	return `listen = "127.0.0.1:0"
 data_dir = "` + filepath.ToSlash(dataDir) + `"
@@ -138,4 +173,14 @@ func fakeReleases(t *testing.T, latest string, tags ...string) (apiURL, download
 	}))
 	t.Cleanup(srv.Close)
 	return srv.URL + "/releases/latest", srv.URL + "/download", requests
+}
+
+// appendFile appends text to the file at path.
+func appendFile(t *testing.T, path, text string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = f.WriteString(text)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
 }

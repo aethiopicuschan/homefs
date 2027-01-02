@@ -20,6 +20,9 @@ import { copyText, h, icon, sleep } from "./util.js";
 const RELEASES_URL = "https://github.com/aethiopicuschan/homefs/releases/tag/";
 const DOCKER_PULL = "docker pull aethiopicuschan/homefs:latest";
 const UPDATED_STORAGE_KEY = "homefs.updatedTo";
+// Set when the page reloads after a restart from the web UI ("1", or "kept"
+// when sessions survived it).
+const RESTARTED_STORAGE_KEY = "homefs.restarted";
 // Set together with UPDATED_STORAGE_KEY when sessions survive the restart.
 const KEPT_SESSION_STORAGE_KEY = "homefs.updatedKeptSession";
 const POLL_INTERVAL = 2000;
@@ -96,7 +99,7 @@ const str = (v) => (typeof v === "string" ? v : "");
 
 const els = {};
 let user = null; // {admin, selfUpdate, selfUpdateUnavailable, sessionsPersist}
-let info = { current: "", latest: "" };
+let info = { current: "", latest: "", instance: "" };
 let seq = 0;
 let checking = false;
 let restarting = false;
@@ -201,9 +204,16 @@ export async function refreshVersion(me) {
 		return;
 	}
 	if (mine !== seq) return;
-	info = { current: str(res?.current), latest: str(res?.latest) };
+	info = versionInfo(res);
 	render();
 }
+
+/** The fields of a /api/version answer. */
+const versionInfo = (res) => ({
+	current: str(res?.current),
+	latest: str(res?.latest),
+	instance: str(res?.instance),
+});
 
 /** Message for a failed POST /api/version/check. */
 function checkError(err) {
@@ -240,8 +250,7 @@ async function checkNow() {
 		return;
 	}
 	checking = false;
-	if (mine === seq)
-		info = { current: str(res?.current), latest: str(res?.latest) };
+	if (mine === seq) info = versionInfo(res);
 	render();
 	const { current, latest } = info;
 	if (isNewer(latest, current)) toast(t("versionUpdateFound", latest), "info");
@@ -251,20 +260,36 @@ async function checkNow() {
 	else toast(t("versionCheckFailed"), "error");
 }
 
-/** Shows a notice after the page reloaded because of an update. */
+/**
+ * Shows a notice after the page reloaded because of an update or a
+ * restart.
+ */
 export function announceUpdate() {
 	let version = "";
 	let kept = false;
+	let restarted = "";
 	try {
 		version = sessionStorage.getItem(UPDATED_STORAGE_KEY) || "";
 		kept = sessionStorage.getItem(KEPT_SESSION_STORAGE_KEY) === "1";
+		restarted = sessionStorage.getItem(RESTARTED_STORAGE_KEY) || "";
 		sessionStorage.removeItem(UPDATED_STORAGE_KEY);
 		sessionStorage.removeItem(KEPT_SESSION_STORAGE_KEY);
+		sessionStorage.removeItem(RESTARTED_STORAGE_KEY);
 	} catch {
 		return;
 	}
 	if (isRelease(version))
-		toast(t(kept ? "updateDoneKept" : "updateDone", version), "success", 10000);
+		toast(t(kept ? "updateDoneKept" : "updateDone", version), "success", {
+			timeout: 10000,
+		});
+	else if (restarted)
+		toast(
+			t(restarted === "kept" ? "restartDoneKept" : "restartDone"),
+			"success",
+			{
+				timeout: 10000,
+			},
+		);
 }
 
 function releaseLink(tag) {
@@ -307,14 +332,14 @@ function updateError(err) {
 }
 
 /**
- * Waits until the restarted server answers: with the new version, or with
- * 401 because sessions do not survive a restart. Resolves to false on
- * timeout. Every request is aborted after POLL_REQUEST_TIMEOUT, so that a
- * connection that never answers (e.g. held by a proxy) cannot outlast the
- * deadline.
+ * Waits until the restarted server answers: with an answer for which
+ * restarted(res) holds (e.g. the new version), or with 401 because sessions
+ * do not survive a restart. Resolves to false after timeout ms. Every
+ * request is aborted after POLL_REQUEST_TIMEOUT, so that a connection that
+ * never answers (e.g. held by a proxy) cannot outlast the deadline.
  */
-async function waitForRestart(version) {
-	const deadline = Date.now() + POLL_TIMEOUT;
+async function waitForRestart(restarted, timeout = POLL_TIMEOUT) {
+	const deadline = Date.now() + timeout;
 	while (Date.now() < deadline) {
 		await sleep(POLL_INTERVAL);
 		const left = deadline - Date.now();
@@ -324,7 +349,7 @@ async function waitForRestart(version) {
 				quiet: true,
 				signal: AbortSignal.timeout(Math.min(POLL_REQUEST_TIMEOUT, left)),
 			});
-			if (str(res?.current) === version) return true;
+			if (restarted(res)) return true;
 		} catch (err) {
 			if (err instanceof api.APIError && err.status === 401) return true;
 			// Not reachable yet, timed out, or a proxy error while it is down.
@@ -435,7 +460,7 @@ async function install(latest, { openDialog = false } = {}) {
 		// Only the notice after the reload is lost.
 	}
 	setStatus("busy", t("updateRestarting", version));
-	if (await waitForRestart(version)) {
+	if (await waitForRestart((res) => str(res?.current) === version)) {
 		setStatus("busy", t("updateReloading"));
 		location.reload();
 		return;
@@ -584,4 +609,95 @@ function openUpdateDialog() {
 	// Only now, as renderStatus skips elements that are not in the page.
 	renderStatus();
 	return dlg;
+}
+
+// A restart only stops and starts the process, which takes seconds.
+const RESTART_TIMEOUT = 60 * 1000;
+
+/**
+ * Asks for confirmation and restarts the server (admins only), e.g. to apply
+ * changes to the configuration file. uploading tells that uploads are in
+ * progress, which the restart cancels. The page reloads once the new
+ * process answers.
+ */
+export async function restartServer({ uploading = false } = {}) {
+	if (restarting || progress.phase !== "idle") return;
+	const kept = Boolean(user?.sessionsPersist);
+	const ok = await confirmDialog({
+		title: t("restartTitle"),
+		message: [
+			t(kept ? "restartConfirmMessageKept" : "restartConfirmMessage"),
+			uploading ? t("restartUploading") : "",
+		]
+			.filter(Boolean)
+			.join(" "),
+		confirmLabel: t("restartNow"),
+		danger: true,
+	});
+	if (!ok || restarting) return;
+	let before;
+	try {
+		before = str((await api.restart())?.instance) || info.instance;
+	} catch (err) {
+		// A 401 shows the sign-in form instead.
+		if (err instanceof api.APIError && err.status === 409) {
+			// The server refused because it would not start again, e.g.
+			// after a mistake in the edited configuration file.
+			toast(t("restartRefused", restartError(err)), "error", {
+				timeout: 20000,
+			});
+		} else if (!(err instanceof api.APIError && err.status === 401)) {
+			toast(t("restartFailed", restartError(err)), "error");
+		}
+		return;
+	}
+	restarting = true;
+	const waiting = toast(t("restartWaiting"), "info", {
+		timeout: RESTART_TIMEOUT,
+	});
+	try {
+		sessionStorage.setItem(RESTARTED_STORAGE_KEY, kept ? "kept" : "1");
+	} catch {
+		// Only the notice after the reload is lost.
+	}
+	const back = await waitForRestart(
+		(res) => str(res?.instance) !== "" && str(res?.instance) !== before,
+		RESTART_TIMEOUT,
+	);
+	if (back) {
+		location.reload();
+		return;
+	}
+	restarting = false;
+	waiting?.dismiss();
+	try {
+		sessionStorage.removeItem(RESTARTED_STORAGE_KEY);
+	} catch {
+		// Nothing to clean up.
+	}
+	toast(t("restartTimeout"), "error", {
+		action: { label: t("reload"), run: () => location.reload() },
+	});
+}
+
+/** Message for a failed POST /api/restart. */
+function restartError(err) {
+	if (!(err instanceof api.APIError)) return t("errUnexpected");
+	switch (err.status) {
+		case 0:
+			return t("errNetwork");
+		case 403:
+			return t("errForbidden");
+		case 409:
+			return (
+				err.message.replace(
+					/^not restarting, the server would not start again: /,
+					"",
+				) || t("errServer")
+			);
+		case 501:
+			return err.message.replace(/^cannot restart: /, "") || t("errServer");
+		default:
+			return err.message || t("errServer");
+	}
 }

@@ -461,8 +461,11 @@ input[type="checkbox"] {
 	flex: none;
 }
 
-/* Small pills next to the logo: the version and "Licenses". */
+/* Small pills next to the logo: the version and "Licenses". Positioned,
+   so that the bigger hit area on touch screens (::before) stays around
+   the pill. */
 .brand-pill {
+	position: relative;
 	display: inline-flex;
 	align-items: center;
 	gap: 0.25rem;
@@ -490,15 +493,6 @@ input[type="checkbox"] {
 		background: var(--surface-2);
 		color: var(--text);
 	}
-}
-
-.brand-licenses-icon {
-	display: none;
-}
-/* Its text says what it does; the tooltip is for the icon-only form on
-   small screens. */
-.brand-licenses::after {
-	display: none;
 }
 
 .brand-version {
@@ -602,6 +596,35 @@ input[type="checkbox"] {
 	gap: 0.35rem;
 	flex: 0 1 auto;
 	min-width: 0;
+	min-height: 38px;
+	padding: 0 0.5rem;
+	border: 0;
+	border-radius: var(--radius-sm);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+@media (hover: hover) {
+	.user:hover {
+		background: var(--surface-2);
+	}
+}
+/* The name and the read-only badge. */
+.user-text {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.35rem;
+	min-width: 0;
+}
+.user-chevron {
+	flex: none;
+	display: inline-flex;
+	color: var(--muted);
+}
+.user-chevron svg {
+	width: 14px;
+	height: 14px;
 }
 .user-name {
 	flex: 0 1 auto;
@@ -1802,6 +1825,19 @@ select.input {
 .field-hint:empty {
 	display: none;
 }
+.checkbox {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	width: fit-content;
+	cursor: pointer;
+}
+.checkbox input {
+	width: 1rem;
+	height: 1rem;
+	margin: 0;
+	accent-color: var(--accent);
+}
 .input-group {
 	display: flex;
 	align-items: center;
@@ -2638,18 +2674,39 @@ select.input {
 	:root {
 		--gutter: 0.85rem;
 	}
+	/* Two rows: the logo with the version and "Licenses", and the user
+	   (truncated when long); then the search with the buttons. */
 	.topbar {
-		flex-wrap: wrap;
-		gap: 0.5rem 0.75rem;
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto auto;
+		grid-template-areas:
+			"brand user user user"
+			"search search shares trash";
+		gap: 0.5rem 0.25rem;
+	}
+	.brand-group {
+		grid-area: brand;
 	}
 	.search {
-		order: 3;
-		flex-basis: 100%;
+		grid-area: search;
+		min-width: 0;
 		max-width: none;
+		margin: 0 0.5rem 0 0;
 	}
 	.topbar-right {
-		margin-left: auto;
-		gap: 0.25rem;
+		display: contents;
+	}
+	#shares-btn {
+		grid-area: shares;
+	}
+	#trash-btn {
+		grid-area: trash;
+	}
+	.user {
+		grid-area: user;
+		justify-self: end;
+		max-width: 100%;
+		min-width: 0;
 	}
 	.subbar {
 		padding-top: 0.75rem;
@@ -2717,6 +2774,11 @@ select.input {
 	/* The read-only badge goes under the name, so that the top bar keeps
 	   two rows with a long user name. */
 	.user {
+		gap: 0.2rem;
+		min-height: 40px;
+		padding: 0 0.25rem;
+	}
+	.user-text {
 		flex-direction: column;
 		align-items: flex-end;
 		gap: 0.1rem;
@@ -3084,48 +3146,10 @@ select.input {
 }
 
 @media (max-width: 420px) {
-	/* Hidden, so that the first row of the top bar does not wrap. When a
-	   newer release exists, the version shows as an arrow only: its
-	   accessible name (aria-label) still names both versions. */
-	.brand-name,
-	.brand-version:not(.has-update) {
+	/* Hidden, so that the first row of the top bar does not wrap; the
+	   version and "Licenses" stay, as on large screens. */
+	.brand-name {
 		display: none;
-	}
-	.brand-version.has-update {
-		justify-content: center;
-		min-width: 26px;
-		min-height: 26px;
-		padding: 0;
-	}
-	.brand-version.has-update .brand-version-text {
-		display: none;
-	}
-	/* Icon only too, so that the top bar keeps two rows with a long user
-	   name; the text is still the accessible name. */
-	.brand-licenses {
-		justify-content: center;
-		min-width: 26px;
-		min-height: 26px;
-		padding: 0;
-	}
-	.brand-licenses-icon {
-		display: inline-flex;
-	}
-	.brand-licenses-icon .icon {
-		width: 16px;
-		height: 16px;
-	}
-	.brand-licenses-text {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		margin: -1px;
-		overflow: hidden;
-		clip: rect(0 0 0 0);
-		white-space: nowrap;
-	}
-	.brand-licenses::after {
-		display: block;
 	}
 	.topbar {
 		column-gap: 0.5rem;
@@ -3272,14 +3296,6 @@ select.input {
 	.files .col-actions {
 		width: 48px;
 		padding-right: 0.2rem;
-	}
-}
-
-@media (pointer: coarse) and (max-width: 420px) {
-	.brand-version.has-update,
-	.brand-licenses {
-		min-width: 32px;
-		min-height: 32px;
 	}
 }
 

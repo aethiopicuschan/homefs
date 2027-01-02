@@ -14,6 +14,7 @@ import {
 import {
 	announceUpdate,
 	refreshVersion,
+	restartServer,
 	setupUpdates,
 	updateRestarting,
 } from "./update.js";
@@ -61,7 +62,7 @@ const SHARE_EXPIRY_CHOICES = [
 	{ seconds: 0, label: "expiryNever" },
 ];
 const SHARE_MAX_DOWNLOADS = 1_000_000;
-const SHARE_PASSWORD_MAX_BYTES = 72; // bcrypt limit
+const PASSWORD_MAX_BYTES = 72; // bcrypt limit, for accounts and share links
 
 const state = {
 	// {username, readOnly, maxUploadSize, publicURL, publicEnabled,
@@ -86,6 +87,8 @@ const state = {
 	sharesSeq: 0,
 	pendingSelect: null, // path to select once its folder has been listed
 	spaceDismissed: false, // the low space banner was closed this session
+	// The banner about [[users]] left in the configuration was closed.
+	configUsersDismissed: false,
 };
 
 const el = {};
@@ -116,7 +119,6 @@ function cacheElements() {
 		usageText: "usage-text",
 		userName: "user-name",
 		userReadOnly: "user-read-only",
-		logoutBtn: "logout-btn",
 		uploadFilesBtn: "upload-files-btn",
 		uploadFolderBtn: "upload-folder-btn",
 		mkdirBtn: "mkdir-btn",
@@ -133,6 +135,11 @@ function cacheElements() {
 		spaceInfo: "space-info",
 		spaceOpenTrash: "space-open-trash",
 		spaceDismiss: "space-dismiss",
+		configUsersBanner: "config-users-banner",
+		configUsersInfo: "config-users-info",
+		configUsersDismiss: "config-users-dismiss",
+		accountBtn: "account-btn",
+		configUsersRestart: "config-users-restart",
 		selRename: "sel-rename",
 		selMove: "sel-move",
 		selDelete: "sel-delete",
@@ -360,6 +367,11 @@ function onLoggedIn(me) {
 		publicEnabled: Boolean(me?.publicEnabled),
 		trashEnabled: Boolean(me?.trashEnabled),
 		trashRetentionDays: Math.max(0, Number(me?.trashRetentionDays) || 0),
+		configUsers: typeof me?.configUsers === "string" ? me.configUsers : "",
+		admin: Boolean(me?.admin),
+		restart: Boolean(me?.restart),
+		restartUnavailable:
+			typeof me?.restartUnavailable === "string" ? me.restartUnavailable : "",
 	};
 	// Each user has their own files: never show (or keep uploading) what
 	// belonged to the previous user.
@@ -373,6 +385,7 @@ function onLoggedIn(me) {
 	// The name may be truncated.
 	el.userName.title = state.user.username;
 	el.userReadOnly.hidden = !state.user.readOnly;
+	showConfigUsersBanner();
 	el.boot.hidden = true;
 	el.loginView.hidden = true;
 	el.mainView.hidden = false;
@@ -404,6 +417,202 @@ async function handleLogout() {
 }
 
 /**
+ * Tells admins that the configuration file still has [[users]] entries,
+ * which are ignored since the users moved to the users file.
+ */
+function showConfigUsersBanner() {
+	const path = state.user?.configUsers ?? "";
+	const restart = Boolean(state.user?.restart);
+	el.configUsersInfo.textContent = path
+		? t(restart ? "configUsersBannerRestart" : "configUsersBanner", path)
+		: "";
+	el.configUsersRestart.hidden = !restart;
+	el.configUsersBanner.hidden = !path || state.configUsersDismissed;
+}
+
+/** Restarts the server after asking (admins only). */
+function requestRestart() {
+	restartServer({ uploading: uploads.busy });
+}
+
+/**
+ * Opens the account menu of the signed-in user: change the password, restart
+ * the server (admins) and log out.
+ */
+function openAccountMenu() {
+	const u = state.user;
+	if (!u) return;
+	const items = [
+		{
+			icon: "key",
+			label: t("changePassword"),
+			run: () => openPasswordDialog(),
+		},
+	];
+	if (u.admin && u.restart)
+		items.push({
+			icon: "power",
+			label: t("restartServer"),
+			run: requestRestart,
+		});
+	items.push({ icon: "logout", label: t("logout"), run: handleLogout });
+	let meta = u.readOnly ? t("readOnlyUser") : "";
+	if (u.admin && !u.restart && u.restartUnavailable)
+		meta = t("restartUnavailable", u.restartUnavailable);
+	actionSheet({ title: u.username, meta, items });
+}
+
+/**
+ * Asks for the current and a new password (twice) and changes the password
+ * of the signed-in user. The server ends the user's other sessions and
+ * gives this one a new cookie.
+ */
+function openPasswordDialog() {
+	const ids = {
+		current: uid("password-current"),
+		next: uid("password-new"),
+		hint: uid("password-new-hint"),
+		confirm: uid("password-confirm"),
+		show: uid("password-show"),
+		error: uid("password-error"),
+	};
+	const field = (id, autocomplete, describedBy) =>
+		h("input", {
+			id,
+			class: "input",
+			type: "password",
+			autocomplete,
+			spellcheck: "false",
+			autocapitalize: "off",
+			"aria-describedby": describedBy,
+		});
+	const current = field(ids.current, "current-password");
+	const next = field(ids.next, "new-password", ids.hint);
+	const confirm = field(ids.confirm, "new-password");
+	const inputs = [current, next, confirm];
+	// Lets password managers tell which account the new password is for.
+	const username = h("input", {
+		class: "visually-hidden",
+		type: "text",
+		autocomplete: "username",
+		value: state.user?.username ?? "",
+		readonly: true,
+		tabindex: "-1",
+		"aria-hidden": "true",
+	});
+	const show = h("input", {
+		id: ids.show,
+		type: "checkbox",
+		onchange: () => {
+			for (const input of inputs)
+				input.type = show.checked ? "text" : "password";
+		},
+	});
+	const error = h("p", { id: ids.error, class: "field-error", role: "alert" });
+	const submit = h(
+		"button",
+		{ type: "submit", class: "btn primary" },
+		t("changePassword"),
+	);
+	for (const input of inputs)
+		input.addEventListener("input", () => {
+			error.textContent = "";
+			input.removeAttribute("aria-invalid");
+		});
+	const fail = (input, message) => {
+		error.textContent = message;
+		if (input) {
+			input.setAttribute("aria-invalid", "true");
+			input.focus();
+			input.select();
+		}
+	};
+
+	let busy = false;
+	const dlg = showDialog({
+		title: t("changePassword"),
+		className: "dialog-small",
+		body: [
+			username,
+			h(
+				"div",
+				{ class: "field" },
+				h("label", { for: ids.current }, t("currentPassword")),
+				current,
+			),
+			h(
+				"div",
+				{ class: "field" },
+				h("label", { for: ids.next }, t("newPassword")),
+				next,
+				h("p", { id: ids.hint, class: "field-hint" }, t("newPasswordHint")),
+			),
+			h(
+				"div",
+				{ class: "field" },
+				h("label", { for: ids.confirm }, t("confirmNewPassword")),
+				confirm,
+			),
+			h(
+				"label",
+				{ class: "checkbox", for: ids.show },
+				show,
+				h("span", {}, t("showPasswords")),
+			),
+			error,
+		],
+		actions: [
+			h(
+				"button",
+				{ type: "button", class: "btn ghost", onclick: () => dlg.close() },
+				t("cancel"),
+			),
+			submit,
+		],
+		onSubmit: async () => {
+			if (busy) return;
+			if (!current.value) return fail(current, t("errCurrentPasswordRequired"));
+			if (!next.value) return fail(next, t("errNewPasswordRequired"));
+			if (new TextEncoder().encode(next.value).length > PASSWORD_MAX_BYTES)
+				return fail(next, t("errPasswordTooLong"));
+			if (next.value === current.value)
+				return fail(next, t("errPasswordUnchanged"));
+			if (confirm.value !== next.value)
+				return fail(confirm, t("errPasswordMismatch"));
+			busy = true;
+			submit.disabled = true;
+			error.textContent = "";
+			try {
+				await api.changePassword(current.value, next.value);
+				dlg.close();
+				toast(t("passwordChanged"), "success");
+			} catch (err) {
+				if (!(err instanceof api.APIError))
+					return fail(null, errorMessage(err));
+				switch (err.status) {
+					case 401:
+						// The session ended; the login screen is shown.
+						dlg.close();
+						return;
+					case 403:
+						return fail(current, t("errCurrentPasswordWrong"));
+					case 409:
+						return fail(null, t("errPasswordChangedMeanwhile"));
+					case 429:
+						return fail(null, t("errTooMany"));
+					default:
+						return fail(null, errorMessage(err));
+				}
+			} finally {
+				busy = false;
+				submit.disabled = false;
+			}
+		},
+		initialFocus: current,
+	});
+}
+
+/**
  * Forgets everything that belongs to the signed-in user's files: listing,
  * search, selection, current folder, usage and the upload queue. Pending
  * list and search responses are discarded.
@@ -428,6 +637,8 @@ function resetUserState() {
 	el.usage.hidden = true;
 	el.spaceBanner.hidden = true;
 	state.spaceDismissed = false;
+	el.configUsersBanner.hidden = true;
+	state.configUsersDismissed = false;
 	// Drop the folder from the URL without triggering a hashchange.
 	if (location.hash)
 		history.replaceState(null, "", location.pathname + location.search);
@@ -698,15 +909,17 @@ function renderStatus(count) {
 			box.append(
 				icon("folder", "status-icon"),
 				h("p", { class: "status-title" }, t("emptyFolder")),
-				canWrite()
-					? h(
-							"p",
-							{ class: "status-hint" },
-							// Touch screens have no drag and drop of files.
-							t(isTouch() ? "emptyFolderHintTouch" : "emptyFolderHint"),
-						)
-					: null,
 			);
+			// Read-only users cannot add anything, so they get no hint.
+			if (canWrite())
+				box.append(
+					h(
+						"p",
+						{ class: "status-hint" },
+						// Touch screens have no drag and drop of files.
+						t(isTouch() ? "emptyFolderHintTouch" : "emptyFolderHint"),
+					),
+				);
 		}
 	}
 }
@@ -1596,7 +1809,7 @@ function shareEntry(entry) {
 		onSubmit: async () => {
 			if (busy) return;
 			const pw = password.value;
-			if (new TextEncoder().encode(pw).length > SHARE_PASSWORD_MAX_BYTES)
+			if (new TextEncoder().encode(pw).length > PASSWORD_MAX_BYTES)
 				return fail(password, t("errPasswordTooLong"));
 			const rawMax = max.value.trim();
 			let maxDownloads = 0;
@@ -2595,7 +2808,6 @@ function handleKeydown(ev) {
 
 function bindEvents() {
 	el.loginForm.addEventListener("submit", handleLogin);
-	el.logoutBtn.addEventListener("click", handleLogout);
 	el.licensesBtn.addEventListener("click", openLicensesDialog);
 	setupUpdates(el.versionBtn);
 	el.loginLicensesBtn.addEventListener("click", openLicensesDialog);
@@ -2637,6 +2849,12 @@ function bindEvents() {
 		state.spaceDismissed = true;
 		el.spaceBanner.hidden = true;
 	});
+	el.configUsersDismiss.addEventListener("click", () => {
+		state.configUsersDismissed = true;
+		el.configUsersBanner.hidden = true;
+	});
+	el.accountBtn.addEventListener("click", openAccountMenu);
+	el.configUsersRestart.addEventListener("click", requestRestart);
 	el.breadcrumbs.addEventListener("scroll", updateCrumbFades, {
 		passive: true,
 	});

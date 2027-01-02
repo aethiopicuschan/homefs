@@ -12,6 +12,7 @@ import (
 
 	"github.com/aethiopicuschan/homefs/internal/cli"
 	"github.com/aethiopicuschan/homefs/internal/config"
+	"github.com/aethiopicuschan/homefs/internal/userdb"
 )
 
 func TestInit(t *testing.T) {
@@ -107,10 +108,23 @@ func TestInit(t *testing.T) {
 			cfg, err := config.Load(path, env(vars))
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantData(home), cfg.DataDir)
-			require.Len(t, cfg.Users, 1)
-			assert.Equal(t, tt.wantUser, cfg.Users[0].Name)
-			assert.False(t, cfg.Users[0].ReadOnly)
-			assert.NoError(t, bcrypt.CompareHashAndPassword([]byte(cfg.Users[0].PasswordHash), []byte(testPassword)))
+			assert.Empty(t, cfg.Users, "the users are kept in the users file")
+
+			usersPath := userdb.Path(tt.wantData(home))
+			assert.Contains(t, res.stdout, "  user:           "+tt.wantUser+" (admin, in "+usersPath+")\n")
+			fi, err = os.Stat(usersPath)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+			users := readUsers(t, tt.wantData(home))
+			require.Len(t, users, 1)
+			assert.NoError(t, bcrypt.CompareHashAndPassword([]byte(users[0].PasswordHash), []byte(testPassword)))
+			users[0].PasswordHash = ""
+			assert.Equal(t, config.User{Name: tt.wantUser, Admin: true}, users[0], "the first user is an admin")
+
+			// The result passes check-config.
+			check := run(t, []string{"check-config", "-config", path}, "", env(vars), cli.Hooks{})
+			assert.Equal(t, 0, check.code, check.stderr)
+			assert.Contains(t, check.stdout, "- "+tt.wantUser+" (read-write, admin, home: "+tt.wantUser+")\n")
 		})
 	}
 }
@@ -118,11 +132,13 @@ func TestInit(t *testing.T) {
 func TestInitErrors(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name       string
-		args       func(home string) []string
-		vars       func(home string) map[string]string
-		stdin      string
-		existing   bool
+		name     string
+		args     func(home string) []string
+		vars     func(home string) map[string]string
+		stdin    string
+		existing bool
+		// users is written to the users file in ~/HomeFS unless empty.
+		users      string
 		wantStderr string
 	}{
 		{
@@ -132,6 +148,22 @@ func TestInitErrors(t *testing.T) {
 			stdin:      testPassword + "\n",
 			existing:   true,
 			wantStderr: "already exists (use -force to overwrite)",
+		},
+		{
+			name:       "user exists in the data directory",
+			args:       func(string) []string { return []string{"-user", "alice"} },
+			vars:       func(home string) map[string]string { return map[string]string{"HOME": home} },
+			stdin:      testPassword + "\n",
+			users:      string(userdb.Format(testUsers())),
+			wantStderr: `user "alice" already exists in `,
+		},
+		{
+			name:       "broken users file",
+			args:       func(string) []string { return []string{"-user", "bob"} },
+			vars:       func(home string) map[string]string { return map[string]string{"HOME": home} },
+			stdin:      testPassword + "\n",
+			users:      "[[users]\n",
+			wantStderr: "parse users",
 		},
 		{
 			name:       "no home",
@@ -207,6 +239,10 @@ func TestInitErrors(t *testing.T) {
 			if tt.existing {
 				writeFile(t, filepath.Dir(defaultPath), "config.toml", "original")
 			}
+			usersPath := userdb.Path(filepath.Join(home, "HomeFS"))
+			if tt.users != "" {
+				writeFile(t, filepath.Dir(usersPath), userdb.FileName, tt.users)
+			}
 			res := run(t, append([]string{"init"}, tt.args(home)...), tt.stdin, env(tt.vars(home)), cli.Hooks{})
 			assert.Equal(t, 1, res.code)
 			assert.Contains(t, res.stderr, tt.wantStderr)
@@ -218,6 +254,13 @@ func TestInitErrors(t *testing.T) {
 			} else {
 				assert.ErrorIs(t, err, os.ErrNotExist)
 			}
+			b, err = os.ReadFile(usersPath)
+			if tt.users != "" {
+				assert.NoError(t, err)
+				assert.Equal(t, tt.users, string(b), "the users file must not change")
+			} else {
+				assert.ErrorIs(t, err, os.ErrNotExist, "no users file is created")
+			}
 		})
 	}
 }
@@ -228,9 +271,12 @@ func TestInitForce(t *testing.T) {
 		name     string
 		mode     os.FileMode
 		password string
+		// existing are the users in the data directory before.
+		existing []config.User
 	}{
 		{name: "overwrite private file", mode: 0o600, password: "new-password-1"},
 		{name: "overwrite tightens mode", mode: 0o644, password: "new-password-2"},
+		{name: "users kept", mode: 0o600, password: "new-password-3", existing: testUsers()},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -238,6 +284,10 @@ func TestInitForce(t *testing.T) {
 			home := t.TempDir()
 			path := writeFile(t, home, "c.toml", "original")
 			require.NoError(t, os.Chmod(path, tt.mode))
+			data := filepath.Join(home, "HomeFS")
+			if tt.existing != nil {
+				writeUsers(t, data, tt.existing...)
+			}
 			var prompts []string
 			reader := func(prompt string, confirm bool) (string, error) {
 				prompts = append(prompts, prompt)
@@ -247,9 +297,15 @@ func TestInitForce(t *testing.T) {
 			res := run(t, []string{"init", "-config", path, "-force", "-user", "erin"}, "", env(map[string]string{"HOME": home}), cli.Hooks{ReadPassword: reader})
 			require.Equal(t, 0, res.code, res.stderr)
 			assert.Equal(t, []string{"Password for erin: "}, prompts)
-			cfg, err := config.Load(path, env(map[string]string{"HOME": home}))
+			_, err := config.Load(path, env(map[string]string{"HOME": home}))
 			require.NoError(t, err)
-			assert.NoError(t, bcrypt.CompareHashAndPassword([]byte(cfg.Users[0].PasswordHash), []byte(tt.password)))
+			users := readUsers(t, data)
+			require.Len(t, users, len(tt.existing)+1)
+			if tt.existing != nil {
+				assert.Equal(t, tt.existing, users[:len(tt.existing)])
+			}
+			assert.Equal(t, "erin", users[len(tt.existing)].Name)
+			assert.NoError(t, bcrypt.CompareHashAndPassword([]byte(users[len(tt.existing)].PasswordHash), []byte(tt.password)))
 			fi, err := os.Stat(path)
 			require.NoError(t, err)
 			if runtime.GOOS != "windows" {

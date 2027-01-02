@@ -333,6 +333,9 @@ main() {
 		fi
 
 		as_root install -d -o root -g homefs -m 0750 "$config_dir"
+		# The users file that init writes into the data directory must
+		# belong to the service user, like the directory itself.
+		as_root install -d -o homefs -g homefs -m 0750 "$data_dir"
 		if [[ $have_config == false ]]; then
 			step "$(msg "Creating $config" "$config を作成しています")"
 			# init asks for the password on the terminal, twice. Its next
@@ -367,6 +370,7 @@ main() {
 			info "  $(msg 'Open' '開く:') $(url_hint "${port:-8080}")"
 			info "  $(msg 'Log:' 'ログ:') journalctl -u homefs -f"
 			info "  $(msg 'Add a user:' 'ユーザー追加:') sudo homefs user add -config $config <name> && sudo systemctl restart homefs"
+			info "  $(msg 'Reset a password:' 'パスワードの再設定:') sudo homefs user passwd -config $config <name>"
 		else
 			warn "$(msg 'homefs.service did not start; see "journalctl -u homefs".' \
 				'homefs.service が起動しませんでした。"journalctl -u homefs" を確認してください。')"

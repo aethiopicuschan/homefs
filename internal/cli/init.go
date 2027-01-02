@@ -9,6 +9,7 @@ import (
 
 	"github.com/aethiopicuschan/homefs/internal/auth"
 	"github.com/aethiopicuschan/homefs/internal/config"
+	"github.com/aethiopicuschan/homefs/internal/userdb"
 )
 
 const (
@@ -17,7 +18,7 @@ const (
 )
 
 func (a *app) init(args []string) int {
-	fs := a.newFlagSet("init", "[flags]", "Create a configuration file with a first user.\n"+
+	fs := a.newFlagSet("init", "[flags]", "Create a configuration file, and a first user (an admin) in data_dir/"+userdb.FileName+".\n"+
 		"The password is read from the terminal, or as one line from standard input.")
 	cfgFlag := fs.String("config", "", "configuration `file` to write (default $HOMEFS_CONFIG, $XDG_CONFIG_HOME/homefs/config.toml or ~/.config/homefs/config.toml)")
 	data := fs.String("data", "", "data `directory` (default ~/"+defaultDataDir+")")
@@ -63,6 +64,20 @@ func (a *app) init(args []string) int {
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return a.errorf("init", "%v", err)
 	}
+	// A data directory that has users already (e.g. when the configuration
+	// is written again) gets the user added.
+	usersPath := userdb.Path(dataDir)
+	db, err := userdb.Open(dataDir, nil)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		db = nil
+	case err != nil:
+		return a.errorf("init", "%v", err)
+	default:
+		if _, ok := db.User(name); ok {
+			return a.errorf("init", "user %q already exists in %s (reset its password with \"homefs user passwd\")", name, usersPath)
+		}
+	}
 
 	pw, err := a.readPassword(fmt.Sprintf("Password for %s: ", name), true)
 	if err != nil {
@@ -72,11 +87,20 @@ func (a *app) init(args []string) int {
 	if err != nil {
 		return a.errorf("init", "%v", err)
 	}
-	content := config.Example(dataDir, name, hash)
+	content := config.Example(dataDir)
 	if _, err := config.Parse([]byte(content), a.getenv); err != nil {
 		return a.errorf("init", "%v", err)
 	}
 	if err := writeConfig(path, []byte(content), *force); err != nil {
+		return a.errorf("init", "%v", err)
+	}
+	u := config.User{Name: name, PasswordHash: hash, Admin: true}
+	if db != nil {
+		err = db.Add(u)
+	} else {
+		err = userdb.Create(dataDir, []config.User{u})
+	}
+	if err != nil {
 		return a.errorf("init", "%v", err)
 	}
 
@@ -86,14 +110,14 @@ func (a *app) init(args []string) int {
 	}
 	fmt.Fprintf(a.stdout, `Wrote %s
   data directory: %s (each user's files live in %s)
-  user:           %s
+  user:           %s (admin, in %s)
 
 Start the server with:
   %s
 
 Then open http://localhost%s in your browser and sign in as %q.
 Add more users with "homefs user add <name>".
-`, path, dataDir, filepath.Join(dataDir, "<user>"), name, serveCmd, config.DefaultListen, name)
+`, path, dataDir, filepath.Join(dataDir, "<user>"), name, usersPath, serveCmd, config.DefaultListen, name)
 	return exitOK
 }
 

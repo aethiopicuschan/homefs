@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"math"
 	"net"
 	"net/http"
@@ -62,6 +64,15 @@ type meResponse struct {
 	// SessionsPersist reports whether sessions survive a restart (they are
 	// kept in Redis), so that the UI does not warn about being signed out.
 	SessionsPersist bool `json:"sessionsPersist"`
+	// Restart reports whether the user is an admin and the server can
+	// restart itself (POST /api/restart); RestartUnavailable explains to
+	// admins why not ("" otherwise).
+	Restart            bool   `json:"restart"`
+	RestartUnavailable string `json:"restartUnavailable"`
+	// ConfigUsers is, for admins, the configuration file that still has
+	// [[users]] entries, which are ignored ("" if none, and always "" for
+	// other users).
+	ConfigUsers string `json:"configUsers"`
 	// TrashEnabled reports whether deleting moves files to the trash, and
 	// TrashRetentionDays after how many days they are deleted for good (0:
 	// never).
@@ -107,9 +118,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	user, ok := s.cfg.User(req.Username)
+	user, ok := s.users.User(req.Username)
 	if ok {
 		ok = auth.CheckPassword(user.PasswordHash, req.Password)
+		if ok && s.homes[user.HomeDir()] == nil {
+			// The user was added to the users file after the start.
+			s.logger.WarnContext(r.Context(), "the user was added after homefs started; restart homefs to let the user log in", "user", user.Name)
+			ok = false
+		}
 	} else {
 		// Spend at least as much time as for a real user to avoid user
 		// enumeration.
@@ -125,12 +141,30 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err := s.pairLimiter.Reset(ctx, pair); err != nil {
 		s.logger.WarnContext(r.Context(), "resetting the failed logins failed", "error", err)
 	}
-	token, err := s.sessions.Create(ctx, user.Name)
-	if err != nil {
-		s.stateUnavailable(w, r, err)
+	if !s.startSession(ctx, w, r, user) {
 		return
 	}
 	s.logger.InfoContext(r.Context(), "login", "user", user.Name, "remote", ip)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// sessionSubject is the subject of the sessions of u: the user name and a
+// fingerprint of the password hash. Changing the password (in the web UI, with
+// "homefs user passwd" or by hand) thus ends every session started with the
+// old one, on every server that shares the session store.
+func sessionSubject(u config.User) string {
+	sum := sha256.Sum256([]byte(u.PasswordHash))
+	return u.Name + "\x00" + hex.EncodeToString(sum[:8])
+}
+
+// startSession creates a session for u and sets its cookie. On failure it
+// answers the request and returns false.
+func (s *Server) startSession(ctx context.Context, w http.ResponseWriter, r *http.Request, u config.User) bool {
+	token, err := s.sessions.Create(ctx, sessionSubject(u))
+	if err != nil {
+		s.stateUnavailable(w, r, err)
+		return false
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookie,
 		Value:    token,
@@ -145,7 +179,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		// GET navigations; every mutating request still needs CSRFHeader.
 		SameSite: http.SameSiteLaxMode,
 	})
-	w.WriteHeader(http.StatusNoContent)
+	return true
 }
 
 func (s *Server) tooManyLogins(w http.ResponseWriter, r *http.Request, l auth.FailureLimiter, key string) {
@@ -209,8 +243,15 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	var selfUpdate bool
-	var unavailable string
+	var unavailable, configUsers, restartUnavailable string
+	var restart bool
 	if u.Admin {
+		configUsers = s.configUsers
+		if err := s.restartAvailable(); err != nil {
+			restartUnavailable = err.Error()
+		} else {
+			restart = true
+		}
 		if err := s.selfUpdateSupported(); err != nil {
 			unavailable = err.Error()
 		} else {
@@ -229,6 +270,9 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		SessionsPersist:       s.sessionsPersist(),
 		TrashEnabled:          s.cfg.Trash.Enabled,
 		TrashRetentionDays:    s.cfg.Trash.RetentionDays,
+		ConfigUsers:           configUsers,
+		Restart:               restart,
+		RestartUnavailable:    restartUnavailable,
 	})
 }
 
@@ -242,7 +286,7 @@ func (s *Server) authed(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "not logged in")
 			return
 		}
-		name, ok, err := s.sessions.Lookup(r.Context(), c.Value)
+		subject, ok, err := s.sessions.Lookup(r.Context(), c.Value)
 		if err != nil {
 			s.stateUnavailable(w, r, err)
 			return
@@ -251,9 +295,10 @@ func (s *Server) authed(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "session expired")
 			return
 		}
-		user, ok := s.cfg.User(name)
-		if !ok {
-			// The user was removed from the configuration.
+		name, _, _ := strings.Cut(subject, "\x00")
+		user, ok := s.users.User(name)
+		if !ok || sessionSubject(user) != subject {
+			// The user was removed or the password changed.
 			if err := s.sessions.Delete(r.Context(), c.Value); err != nil {
 				s.logger.WarnContext(r.Context(), "state store unavailable", "error", err)
 			}

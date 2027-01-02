@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -63,7 +64,7 @@ func TestVersion(t *testing.T) {
 				assert.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
 				var got map[string]any
 				require.NoError(t, resp.json(&got))
-				assert.Equal(t, map[string]any{"current": tt.wantCurrent, "latest": tt.wantLatest}, got)
+				assert.Equal(t, map[string]any{"current": tt.wantCurrent, "latest": tt.wantLatest}, withoutInstance(t, got))
 			}
 			if requests != nil {
 				// The second request was answered from the cache.
@@ -144,7 +145,7 @@ func TestVersionCheck(t *testing.T) {
 			} else {
 				var got map[string]any
 				require.NoError(t, resp.json(&got))
-				assert.Equal(t, map[string]any{"current": "v1.2.3", "latest": tt.wantLatest}, got)
+				assert.Equal(t, map[string]any{"current": "v1.2.3", "latest": tt.wantLatest}, withoutInstance(t, got))
 			}
 			if requests != nil {
 				assert.Equal(t, tt.wantRequests, requests())
@@ -192,11 +193,11 @@ func TestVersionCheckCache(t *testing.T) {
 				require.Equal(t, http.StatusOK, resp.StatusCode, string(resp.body))
 				assert.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
 				require.NoError(t, resp.json(&got))
-				assert.Equal(t, want, got)
+				assert.Equal(t, want, withoutInstance(t, got))
 			}
 			// GET /api/version answers with the new result from the cache.
 			require.NoError(t, c.get("/api/version").json(&got))
-			assert.Equal(t, want, got)
+			assert.Equal(t, want, withoutInstance(t, got))
 			assert.Equal(t, tt.wantRequests, api.requests.Load())
 		})
 	}
@@ -470,4 +471,14 @@ func TestUpdateRequestMode(t *testing.T) {
 			assert.Len(t, des, 1, "no temporary files are left")
 		})
 	}
+}
+
+// withoutInstance checks that a /api/version answer identifies the process
+// and returns it without that field.
+func withoutInstance(t *testing.T, v map[string]any) map[string]any {
+	t.Helper()
+	assert.Len(t, v["instance"], 16)
+	out := maps.Clone(v)
+	delete(out, "instance")
+	return out
 }
