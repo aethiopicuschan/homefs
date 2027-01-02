@@ -96,7 +96,8 @@ export const logout = () =>
 /**
  * GET /api/me -> {username, readOnly, admin, selfUpdate,
  * selfUpdateUnavailable, maxUploadSize, publicURL, publicEnabled,
- * sessionsPersist, trashEnabled, trashRetentionDays, configUsers}.
+ * sessionsPersist, trashEnabled, trashRetentionDays, configUsers, restart,
+ * restartUnavailable}.
  * configUsers is, for admins, the configuration file that still has
  * [[users]] entries ("" if none).
  */
@@ -111,8 +112,9 @@ export const changePassword = (current, next) =>
 	request("POST", "api/password", { body: { current, new: next } });
 
 /**
- * GET /api/version -> {current, latest}: the running release (or "dev") and
- * the latest published release ("" if unknown). With quiet, a 401 does not
+ * GET /api/version -> {current, latest, instance}: the running release (or
+ * "dev"), the latest published release ("" if unknown) and an ID of the
+ * running process, which changes with every start. With quiet, a 401 does not
  * report the session as expired; signal (an AbortSignal) cancels the request.
  */
 export const version = ({ quiet = false, signal } = {}) =>
@@ -132,6 +134,13 @@ export const checkVersion = () =>
  * which ends every session.
  */
 export const update = () => request("POST", "api/update", { body: {} });
+
+/**
+ * POST /api/restart -> 202 {instance}; admins only. The server shuts down
+ * gracefully and starts again, which ends every session unless they are
+ * kept in Redis. 501 if it cannot restart itself.
+ */
+export const restart = () => request("POST", "api/restart", { body: {} });
 
 /**
  * GET /api/licenses -> {modules: [{name, version, license, url, files:

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -39,32 +40,111 @@ const (
 	trashSweepInterval = time.Hour
 )
 
+// restartRequest asks serve to execute path once the servers have stopped:
+// the binary of an installed update (version is set), or the running
+// binary again for a restart requested in the web UI.
+type restartRequest struct {
+	path    string
+	version string
+}
+
 func (a *app) serve(ctx context.Context, args []string) int {
 	code, restart := a.runServer(ctx, args)
 	if restart == nil {
 		return code
 	}
 	// A stop requested while the servers were shutting down (SIGTERM from
-	// the service manager, Ctrl-C) wins over the restart: the new binary is
-	// installed and runs on the next start.
+	// the service manager, Ctrl-C) wins over the restart: an installed
+	// update runs on the next start.
 	if ctx.Err() != nil {
 		logStopWins(a.stderr, restart)
 		return code
 	}
 	// Every listener is closed and the shares are saved: replace this
-	// process with the updated binary (same PID, so service managers keep
+	// process with the (updated) binary (same PID, so service managers keep
 	// tracking it).
-	if err := a.exec(restart.Path); err != nil {
-		return a.errorf("serve", "restart after the update to %s: %v (start homefs again to run the new version)", restart.Version, err)
+	if err := a.exec(restart.path); err != nil {
+		if restart.version == "" {
+			return a.errorf("serve", "restart: %v (start homefs again)", err)
+		}
+		return a.errorf("serve", "restart after the update to %s: %v (start homefs again to run the new version)", restart.version, err)
 	}
 	return code
+}
+
+// loadServeConfig loads and validates the configuration file at path for
+// serve, with the -listen and -data flags (if not empty) applied.
+func (a *app) loadServeConfig(path, listen, data string) (*config.Config, error) {
+	cfg, err := config.Load(path, a.getenv)
+	if err != nil {
+		return nil, err
+	}
+	if listen != "" {
+		cfg.Listen = listen
+	}
+	if data != "" {
+		if cfg.DataDir, err = config.ExpandPath(data, a.getenv); err != nil {
+			return nil, fmt.Errorf("-data: %w", err)
+		}
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid configuration: %w", err)
+	}
+	return cfg, nil
+}
+
+// checkStart returns an error if serve, started with the configuration file
+// at path and the -listen and -data flags, would fail because of the
+// configuration, the users file or the TLS certificate. It changes nothing.
+func (a *app) checkStart(path, listen, data string) error {
+	cfg, err := a.loadServeConfig(path, listen, data)
+	if err != nil {
+		return err
+	}
+	usersPath := userdb.Path(cfg.DataDir)
+	users, err := userdb.Read(usersPath)
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && len(cfg.Users) > 0:
+		// serve moves the users of the configuration file.
+	case errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("no users yet (%s does not exist)", usersPath)
+	case err != nil:
+		return err
+	case len(users) == 0:
+		return fmt.Errorf("%s has no users", usersPath)
+	}
+	if cfg.TLS.Enabled() {
+		if _, err := tls.LoadX509KeyPair(cfg.TLS.CertFile, cfg.TLS.KeyFile); err != nil {
+			return fmt.Errorf("load TLS certificate: %w", err)
+		}
+	}
+	return nil
+}
+
+// restarter implements server.Restarter for serve.
+type restarter struct {
+	supported func() error
+	check     func() error
+	restart   func()
+}
+
+func (r *restarter) Supported() error { return r.supported() }
+func (r *restarter) Check() error     { return r.check() }
+func (r *restarter) Restart()         { r.restart() }
+
+// execSupported returns nil if execSelf works on this system.
+func execSupported() error {
+	if runtime.GOOS != "linux" {
+		return fmt.Errorf("restarting is not supported on %s: %w", runtime.GOOS, errors.ErrUnsupported)
+	}
+	return nil
 }
 
 // execSelf replaces the process with the executable at path, keeping the
 // arguments and the environment. Self-updates are only supported on Linux.
 func execSelf(path string) error {
-	if runtime.GOOS != "linux" {
-		return fmt.Errorf("restarting is not supported on %s: %w", runtime.GOOS, errors.ErrUnsupported)
+	if err := execSupported(); err != nil {
+		return err
 	}
 	return syscall.Exec(path, os.Args, os.Environ())
 }
@@ -72,7 +152,7 @@ func execSelf(path string) error {
 // runServer runs the server until ctx is done, a server fails or an update
 // was installed. In the last case it returns the update, after the servers
 // were shut down.
-func (a *app) runServer(ctx context.Context, args []string) (int, *update.Result) {
+func (a *app) runServer(ctx context.Context, args []string) (int, *restartRequest) {
 	fs := a.newFlagSet("serve", "[flags]", "Run the HomeFS server until interrupted.")
 	cfgFlag := fs.String("config", "", "configuration `file` (default: first existing file of the search path)")
 	listen := fs.String("listen", "", "listen `address`, overriding the configuration (e.g. :8080)")
@@ -85,20 +165,9 @@ func (a *app) runServer(ctx context.Context, args []string) (int, *update.Result
 	if err != nil {
 		return a.errorf("serve", "%v", err), nil
 	}
-	cfg, err := config.Load(path, a.getenv)
+	cfg, err := a.loadServeConfig(path, *listen, *data)
 	if err != nil {
 		return a.errorf("serve", "%v", err), nil
-	}
-	if *listen != "" {
-		cfg.Listen = *listen
-	}
-	if *data != "" {
-		if cfg.DataDir, err = config.ExpandPath(*data, a.getenv); err != nil {
-			return a.errorf("serve", "-data: %v", err), nil
-		}
-	}
-	if err := cfg.Validate(); err != nil {
-		return a.errorf("serve", "invalid configuration: %v", err), nil
 	}
 
 	logger := slog.New(slog.NewTextHandler(a.stderr, nil))
@@ -195,13 +264,27 @@ func (a *app) runServer(ctx context.Context, args []string) (int, *update.Result
 			logger.Info("updates from the web UI are installed by the update helper", "request_file", requestFile)
 		}
 	}
-	// The update handler asks for a restart once it has answered.
-	restartc := make(chan update.Result, 1)
-	requestRestart := func(res update.Result) {
+	// The update and restart handlers ask for a restart once they have
+	// answered.
+	restartc := make(chan restartRequest, 1)
+	requestRestart := func(req restartRequest) {
 		select {
-		case restartc <- res:
+		case restartc <- req:
 		default:
 		}
+	}
+	// A restart executes the running binary again; an update may have
+	// replaced it meanwhile, which is fine.
+	self, selfErr := os.Executable()
+	restarter := &restarter{
+		supported: func() error {
+			if selfErr != nil {
+				return fmt.Errorf("cannot find the executable: %w", selfErr)
+			}
+			return a.execSupported()
+		},
+		check:   func() error { return a.checkStart(path, *listen, *data) },
+		restart: func() { requestRestart(restartRequest{path: self}) },
 	}
 	var configUsers string
 	if moved.left != nil {
@@ -214,7 +297,10 @@ func (a *app) runServer(ctx context.Context, args []string) (int, *update.Result
 		server.WithShares(shares),
 		server.WithVersion(current),
 		server.WithUpdateChecker(checker),
-		server.WithUpdater(updater, requestRestart),
+		server.WithUpdater(updater, func(res update.Result) {
+			requestRestart(restartRequest{path: res.Path, version: res.Version})
+		}),
+		server.WithRestart(restarter),
 	}, stateOpts...)...)
 	newServer := func(h http.Handler) *http.Server {
 		return &http.Server{
@@ -293,7 +379,7 @@ func (a *app) runServer(ctx context.Context, args []string) (int, *update.Result
 	}
 
 	code := exitOK
-	var restart *update.Result
+	var restart *restartRequest
 	running := len(servers)
 	select {
 	case err := <-errc:
@@ -301,9 +387,13 @@ func (a *app) runServer(ctx context.Context, args []string) (int, *update.Result
 		running--
 		logger.Error("server stopped", "error", err)
 		code = exitError
-	case res := <-restartc:
-		logger.Info("restarting to run the new version", "version", res.Version, "executable", res.Path)
-		restart = &res
+	case req := <-restartc:
+		if req.version != "" {
+			logger.Info("restarting to run the new version", "version", req.version, "executable", req.path)
+		} else {
+			logger.Info("restarting", "executable", req.path)
+		}
+		restart = &req
 		if a.onRestart != nil {
 			a.onRestart(ctx)
 		}
@@ -338,12 +428,16 @@ func (a *app) runServer(ctx context.Context, args []string) (int, *update.Result
 	return code, restart
 }
 
-// logStopWins logs that the installed update res is not started because the
-// process was asked to stop.
-func logStopWins(w io.Writer, res *update.Result) {
-	slog.New(slog.NewTextHandler(w, nil)).Info(
-		"update installed; not restarting because a stop was requested (the new version runs on the next start)",
-		"version", res.Version)
+// logStopWins logs that req is not carried out because the process was
+// asked to stop.
+func logStopWins(w io.Writer, req *restartRequest) {
+	logger := slog.New(slog.NewTextHandler(w, nil))
+	if req.version == "" {
+		logger.Info("not restarting because a stop was requested")
+		return
+	}
+	logger.Info("update installed; not restarting because a stop was requested (the new version runs on the next start)",
+		"version", req.version)
 }
 
 // isLoopback reports whether addr is a TCP address on a loopback interface.

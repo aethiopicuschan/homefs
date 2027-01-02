@@ -174,3 +174,13 @@ func fakeReleases(t *testing.T, latest string, tags ...string) (apiURL, download
 	t.Cleanup(srv.Close)
 	return srv.URL + "/releases/latest", srv.URL + "/download", requests
 }
+
+// appendFile appends text to the file at path.
+func appendFile(t *testing.T, path, text string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = f.WriteString(text)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+}

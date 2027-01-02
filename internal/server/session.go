@@ -64,6 +64,11 @@ type meResponse struct {
 	// SessionsPersist reports whether sessions survive a restart (they are
 	// kept in Redis), so that the UI does not warn about being signed out.
 	SessionsPersist bool `json:"sessionsPersist"`
+	// Restart reports whether the user is an admin and the server can
+	// restart itself (POST /api/restart); RestartUnavailable explains to
+	// admins why not ("" otherwise).
+	Restart            bool   `json:"restart"`
+	RestartUnavailable string `json:"restartUnavailable"`
 	// ConfigUsers is, for admins, the configuration file that still has
 	// [[users]] entries, which are ignored ("" if none, and always "" for
 	// other users).
@@ -238,9 +243,15 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	var selfUpdate bool
-	var unavailable, configUsers string
+	var unavailable, configUsers, restartUnavailable string
+	var restart bool
 	if u.Admin {
 		configUsers = s.configUsers
+		if err := s.restartAvailable(); err != nil {
+			restartUnavailable = err.Error()
+		} else {
+			restart = true
+		}
 		if err := s.selfUpdateSupported(); err != nil {
 			unavailable = err.Error()
 		} else {
@@ -260,6 +271,8 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		TrashEnabled:          s.cfg.Trash.Enabled,
 		TrashRetentionDays:    s.cfg.Trash.RetentionDays,
 		ConfigUsers:           configUsers,
+		Restart:               restart,
+		RestartUnavailable:    restartUnavailable,
 	})
 }
 

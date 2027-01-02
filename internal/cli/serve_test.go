@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/aethiopicuschan/homefs/internal/cli"
+	"github.com/aethiopicuschan/homefs/internal/config"
 	"github.com/aethiopicuschan/homefs/internal/server"
 	"github.com/aethiopicuschan/homefs/internal/update"
 	"github.com/aethiopicuschan/homefs/internal/userdb"
@@ -900,7 +901,10 @@ func TestServeSelfUpdate(t *testing.T) {
 			assert.Equal(t, true, me["admin"])
 			assert.Equal(t, tt.wantSelfUpdate, me["selfUpdate"])
 			assert.NotContains(t, me, "version")
-			assert.Equal(t, map[string]any{"current": oldTag, "latest": tt.wantLatest}, getJSON(t, hc, base+"/api/version"))
+			version := getJSON(t, hc, base+"/api/version")
+			assert.NotEmpty(t, version["instance"])
+			delete(version, "instance")
+			assert.Equal(t, map[string]any{"current": oldTag, "latest": tt.wantLatest}, version)
 
 			req, err := http.NewRequest(http.MethodPost, base+"/api/update", nil)
 			require.NoError(t, err)
@@ -1038,13 +1042,200 @@ func TestServeUpdateRequest(t *testing.T) {
 			require.NoError(t, err)
 			assert.Contains(t, string(b), "homefs "+oldTag)
 			// The server keeps running until the helper restarts it.
-			assert.Equal(t, map[string]any{"current": oldTag, "latest": newTag}, getJSON(t, hc, base+"/api/version"))
+			version := getJSON(t, hc, base+"/api/version")
+			delete(version, "instance")
+			assert.Equal(t, map[string]any{"current": oldTag, "latest": newTag}, version)
 
 			code, logs := stop()
 			assert.Equal(t, 0, code)
 			assert.Contains(t, logs, "updates from the web UI are installed by the update helper")
 			assert.NotContains(t, logs, "not the home of any user", "the request file is no orphan")
 			assert.Contains(t, logs, "msg=stopped")
+		})
+	}
+}
+
+func TestServeRestart(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		// stop asks serve to stop while it shuts down for the restart.
+		stop     bool
+		wantLogs string
+	}{
+		{name: "restart", wantLogs: "msg=restarting"},
+		{name: "stop during the restart", stop: true, wantLogs: "not restarting because a stop was requested"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			data := filepath.Join(dir, "data")
+			writeUsers(t, data, config.User{Name: "root", PasswordHash: testHash(), Admin: true})
+			p := writeFile(t, dir, "config.toml", newConfig(data, ""))
+			execc := make(chan string, 1)
+			restartc := make(chan struct{})
+			addr, _, stop := startServeHooks(t, []string{"serve", "-config", p}, nil, cli.Hooks{
+				OnRestart: func(ctx context.Context) {
+					close(restartc)
+					if tt.stop {
+						<-ctx.Done()
+					}
+				},
+				Exec: func(path string) error {
+					execc <- path
+					return nil
+				},
+			})
+			base := "http://" + addr.String()
+			hc := login(t, base, "root")
+			me := getJSON(t, hc, base+"/api/me")
+			assert.Equal(t, true, me["restart"])
+			assert.Equal(t, "", me["restartUnavailable"])
+			instance := getJSON(t, hc, base+"/api/version")["instance"]
+
+			req, err := http.NewRequest(http.MethodPost, base+"/api/restart", nil)
+			require.NoError(t, err)
+			req.Header.Set("X-HomeFS-Request", "1")
+			resp, err := hc.Do(req)
+			require.NoError(t, err)
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+			assert.JSONEq(t, fmt.Sprintf(`{"instance":%q}`, instance), string(body))
+			select {
+			case <-restartc:
+			case <-time.After(15 * time.Second):
+				require.FailNow(t, "serve did not ask for a restart")
+			}
+			if tt.stop {
+				code, logs := stop()
+				assert.Equal(t, 0, code)
+				assert.Contains(t, logs, tt.wantLogs)
+				assert.Empty(t, execc)
+				return
+			}
+			// serve shuts down by itself and executes itself again.
+			want, err := os.Executable()
+			require.NoError(t, err)
+			select {
+			case got := <-execc:
+				assert.Equal(t, want, got)
+			case <-time.After(15 * time.Second):
+				require.FailNow(t, "serve did not restart")
+			}
+			code, logs := stop()
+			assert.Equal(t, 0, code)
+			assert.Contains(t, logs, tt.wantLogs)
+			assert.Contains(t, logs, "msg=\"restart requested\" user=root")
+			assert.NotContains(t, logs, "msg=stopped")
+		})
+	}
+}
+
+func TestServeRestartRefused(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		// breakIt breaks the configuration in dir after serve started.
+		breakIt func(t *testing.T, config, data string)
+		wantErr string
+	}{
+		{
+			name: "unknown config key",
+			breakIt: func(t *testing.T, config, _ string) {
+				appendFile(t, config, "bogus = 1\n")
+			},
+			wantErr: "unknown config key(s): bogus",
+		},
+		{
+			name: "invalid configuration",
+			breakIt: func(t *testing.T, config, _ string) {
+				appendFile(t, config, "session_ttl = \"-1m\"\n")
+			},
+			wantErr: "session_ttl must be positive",
+		},
+		{
+			name: "users file removed",
+			breakIt: func(t *testing.T, _, data string) {
+				require.NoError(t, os.Remove(filepath.Join(data, ".homefs-users.toml")))
+			},
+			wantErr: "no users yet",
+		},
+		{
+			name: "missing TLS certificate",
+			breakIt: func(t *testing.T, config, _ string) {
+				appendFile(t, config, "[tls]\ncert_file = \"/nonexistent/cert.pem\"\nkey_file = \"/nonexistent/key.pem\"\n")
+			},
+			wantErr: "load TLS certificate",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			data := filepath.Join(dir, "data")
+			writeUsers(t, data, config.User{Name: "root", PasswordHash: testHash(), Admin: true})
+			p := writeFile(t, dir, "config.toml", newConfig(data, ""))
+			execc := make(chan string, 1)
+			addr, _, stop := startServeHooks(t, []string{"serve", "-config", p}, nil, cli.Hooks{
+				Exec: func(path string) error {
+					execc <- path
+					return nil
+				},
+			})
+			base := "http://" + addr.String()
+			hc := login(t, base, "root")
+			tt.breakIt(t, p, data)
+
+			req, err := http.NewRequest(http.MethodPost, base+"/api/restart", nil)
+			require.NoError(t, err)
+			req.Header.Set("X-HomeFS-Request", "1")
+			resp, err := hc.Do(req)
+			require.NoError(t, err)
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			require.Equal(t, http.StatusConflict, resp.StatusCode, string(body))
+			assert.Contains(t, string(body), tt.wantErr)
+			// The server keeps running.
+			resp, err = hc.Get(base + "/api/version")
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			code, logs := stop()
+			assert.Equal(t, 0, code, logs)
+			assert.Contains(t, logs, "restart refused")
+			assert.Empty(t, execc)
+		})
+	}
+}
+
+func TestServeRestartUnsupported(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+	}{
+		{name: "without exec support"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if runtime.GOOS == "linux" {
+				t.Skip("restarting is supported on Linux")
+			}
+			dir := t.TempDir()
+			data := filepath.Join(dir, "data")
+			writeUsers(t, data, config.User{Name: "root", PasswordHash: testHash(), Admin: true})
+			p := writeFile(t, dir, "config.toml", newConfig(data, ""))
+			addr, stop := startServe(t, []string{"serve", "-config", p}, nil)
+			base := "http://" + addr.String()
+			me := getJSON(t, login(t, base, "root"), base+"/api/me")
+			assert.Equal(t, false, me["restart"], tt.name)
+			assert.Contains(t, me["restartUnavailable"], "restarting is not supported on "+runtime.GOOS)
+			code, logs := stop()
+			assert.Equal(t, 0, code, logs)
 		})
 	}
 }

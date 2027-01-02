@@ -43,6 +43,7 @@ func RunWithHooks(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	a.onRestart = h.OnRestart
 	if h.Exec != nil {
 		a.exec = h.Exec
+		a.execSupported = func() error { return nil }
 	}
 	if h.RunCommand != nil {
 		a.runCommand = h.RunCommand

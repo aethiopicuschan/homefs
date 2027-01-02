@@ -362,6 +362,7 @@ export function actionSheet({ title, meta = "", items }) {
  * Shows a transient notification. type: 'info' | 'success' | 'error'.
  * action {label, run} adds a button (e.g. "Undo") that runs once and
  * dismisses the notification; notifications with an action stay longer.
+ * Returns {dismiss}, which removes it early.
  */
 export function toast(message, type = "info", { action, timeout } = {}) {
 	const container = toastContainer();
@@ -417,4 +418,5 @@ export function toast(message, type = "info", { action, timeout } = {}) {
 	container.append(item);
 	while (container.children.length > 5) container.firstElementChild.remove();
 	arm();
+	return { dismiss };
 }

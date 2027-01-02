@@ -31,6 +31,9 @@ type versionResponse struct {
 	// Latest is the latest published release, or "" if it is unknown
 	// (checks disabled or failed).
 	Latest string `json:"latest"`
+	// Instance identifies the running process; it changes with every
+	// start.
+	Instance string `json:"instance"`
 }
 
 type updateResponse struct {
@@ -45,7 +48,7 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 		// Errors are logged by the checker; the version is then unknown.
 		latest, _ = s.checker.Latest(r.Context())
 	}
-	writeJSON(w, http.StatusOK, versionResponse{Current: s.version, Latest: latest})
+	writeJSON(w, http.StatusOK, versionResponse{Current: s.version, Latest: latest, Instance: s.instance})
 }
 
 // handleVersionCheck is POST /api/version/check: like GET /api/version, but
@@ -67,7 +70,7 @@ func (s *Server) handleVersionCheck(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "cannot check for the latest version: "+err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, versionResponse{Current: s.version, Latest: latest})
+	writeJSON(w, http.StatusOK, versionResponse{Current: s.version, Latest: latest, Instance: s.instance})
 }
 
 // selfUpdateSupported returns nil if POST /api/update can install updates.

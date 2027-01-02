@@ -4,6 +4,8 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -71,9 +73,15 @@ type Server struct {
 	// restart is called after an update was installed and the response
 	// was sent.
 	restart func(update.Result)
-	static  fs.FS
-	assets  map[string]asset
-	mux     *http.ServeMux
+	// restarter backs POST /api/restart; nil means restarting is
+	// unavailable.
+	restarter Restarter
+	// instance identifies this process in /api/version, so that the web UI
+	// notices when the server was restarted.
+	instance string
+	static   fs.FS
+	assets   map[string]asset
+	mux      *http.ServeMux
 
 	shares *share.Store
 	// grants maps the tokens of unlocked password-protected shares to the
@@ -151,6 +159,14 @@ func WithUpdater(u Updater, restart func(update.Result)) Option {
 	}
 }
 
+// WithRestart enables POST /api/restart for admins, which restarts the
+// server with r.
+func WithRestart(r Restarter) Option {
+	return func(s *Server) {
+		s.restarter = r
+	}
+}
+
 // WithShares sets the store of share links. Without it, shares are kept in
 // memory only and are lost on restart.
 func WithShares(st *share.Store) Option {
@@ -224,6 +240,9 @@ func New(cfg *config.Config, homes map[string]*storage.Storage, opts ...Option) 
 	if s.users == nil {
 		s.users = userdb.NewMemory(cfg.Users)
 	}
+	var id [8]byte
+	_, _ = rand.Read(id[:]) // never fails
+	s.instance = hex.EncodeToString(id[:])
 	s.sessions = s.state.Sessions("session", cfg.SessionTTL.Duration, s.now)
 	s.ipLimiter = s.state.Limiter("login-ip", LoginMaxFailures, LoginWindow, s.now)
 	s.pairLimiter = s.state.Limiter("login-user", LoginMaxFailures, LoginWindow, s.now)
@@ -251,6 +270,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("GET /api/version", s.authed(s.handleVersion))
 	mux.HandleFunc("POST /api/version/check", s.authed(s.handleVersionCheck))
 	mux.HandleFunc("POST /api/update", s.authed(s.adminOnly(s.handleUpdate)))
+	mux.HandleFunc("POST /api/restart", s.authed(s.adminOnly(s.handleRestart)))
 	mux.HandleFunc("GET /api/licenses", s.handleLicenses)
 	mux.HandleFunc("GET /api/list", s.authed(s.handleList))
 	mux.HandleFunc("GET /api/stat", s.authed(s.handleStat))

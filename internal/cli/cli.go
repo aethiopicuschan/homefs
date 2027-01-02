@@ -41,11 +41,15 @@ type app struct {
 	// listener (before onListen).
 	onPublicListen func(net.Addr)
 	// onRestart, if set, is called with the context of serve once an update
+	// or a restart
 	// asked for a restart, before the servers shut down.
 	onRestart func(context.Context)
 
-	// exec replaces the process with an updated binary.
+	// exec replaces the process with an updated binary, or with itself
+	// again for a restart.
 	exec func(path string) error
+	// execSupported returns nil if exec can work on this system.
+	execSupported func() error
 	// runCommand runs external commands (systemctl for update -restart).
 	runCommand CommandRunner
 	// versionOverride, if set, replaces the version of the binary for serve.
@@ -67,6 +71,7 @@ func newApp(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) strin
 	a := &app{stdin: stdin, stdout: stdout, stderr: stderr, getenv: getenv, ctx: context.Background()}
 	a.readPassword = a.defaultReadPassword
 	a.exec = execSelf
+	a.execSupported = execSupported
 	a.runCommand = a.defaultRunCommand
 	return a
 }

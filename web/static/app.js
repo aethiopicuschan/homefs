@@ -14,6 +14,7 @@ import {
 import {
 	announceUpdate,
 	refreshVersion,
+	restartServer,
 	setupUpdates,
 	updateRestarting,
 } from "./update.js";
@@ -118,7 +119,6 @@ function cacheElements() {
 		usageText: "usage-text",
 		userName: "user-name",
 		userReadOnly: "user-read-only",
-		logoutBtn: "logout-btn",
 		uploadFilesBtn: "upload-files-btn",
 		uploadFolderBtn: "upload-folder-btn",
 		mkdirBtn: "mkdir-btn",
@@ -138,7 +138,8 @@ function cacheElements() {
 		configUsersBanner: "config-users-banner",
 		configUsersInfo: "config-users-info",
 		configUsersDismiss: "config-users-dismiss",
-		passwordBtn: "password-btn",
+		accountBtn: "account-btn",
+		configUsersRestart: "config-users-restart",
 		selRename: "sel-rename",
 		selMove: "sel-move",
 		selDelete: "sel-delete",
@@ -367,6 +368,10 @@ function onLoggedIn(me) {
 		trashEnabled: Boolean(me?.trashEnabled),
 		trashRetentionDays: Math.max(0, Number(me?.trashRetentionDays) || 0),
 		configUsers: typeof me?.configUsers === "string" ? me.configUsers : "",
+		admin: Boolean(me?.admin),
+		restart: Boolean(me?.restart),
+		restartUnavailable:
+			typeof me?.restartUnavailable === "string" ? me.restartUnavailable : "",
 	};
 	// Each user has their own files: never show (or keep uploading) what
 	// belonged to the previous user.
@@ -417,8 +422,44 @@ async function handleLogout() {
  */
 function showConfigUsersBanner() {
 	const path = state.user?.configUsers ?? "";
-	el.configUsersInfo.textContent = path ? t("configUsersBanner", path) : "";
+	const restart = Boolean(state.user?.restart);
+	el.configUsersInfo.textContent = path
+		? t(restart ? "configUsersBannerRestart" : "configUsersBanner", path)
+		: "";
+	el.configUsersRestart.hidden = !restart;
 	el.configUsersBanner.hidden = !path || state.configUsersDismissed;
+}
+
+/** Restarts the server after asking (admins only). */
+function requestRestart() {
+	restartServer({ uploading: uploads.busy });
+}
+
+/**
+ * Opens the account menu of the signed-in user: change the password, restart
+ * the server (admins) and log out.
+ */
+function openAccountMenu() {
+	const u = state.user;
+	if (!u) return;
+	const items = [
+		{
+			icon: "key",
+			label: t("changePassword"),
+			run: () => openPasswordDialog(),
+		},
+	];
+	if (u.admin && u.restart)
+		items.push({
+			icon: "power",
+			label: t("restartServer"),
+			run: requestRestart,
+		});
+	items.push({ icon: "logout", label: t("logout"), run: handleLogout });
+	let meta = u.readOnly ? t("readOnlyUser") : "";
+	if (u.admin && !u.restart && u.restartUnavailable)
+		meta = t("restartUnavailable", u.restartUnavailable);
+	actionSheet({ title: u.username, meta, items });
 }
 
 /**
@@ -868,15 +909,17 @@ function renderStatus(count) {
 			box.append(
 				icon("folder", "status-icon"),
 				h("p", { class: "status-title" }, t("emptyFolder")),
-				canWrite()
-					? h(
-							"p",
-							{ class: "status-hint" },
-							// Touch screens have no drag and drop of files.
-							t(isTouch() ? "emptyFolderHintTouch" : "emptyFolderHint"),
-						)
-					: null,
 			);
+			// Read-only users cannot add anything, so they get no hint.
+			if (canWrite())
+				box.append(
+					h(
+						"p",
+						{ class: "status-hint" },
+						// Touch screens have no drag and drop of files.
+						t(isTouch() ? "emptyFolderHintTouch" : "emptyFolderHint"),
+					),
+				);
 		}
 	}
 }
@@ -2765,7 +2808,6 @@ function handleKeydown(ev) {
 
 function bindEvents() {
 	el.loginForm.addEventListener("submit", handleLogin);
-	el.logoutBtn.addEventListener("click", handleLogout);
 	el.licensesBtn.addEventListener("click", openLicensesDialog);
 	setupUpdates(el.versionBtn);
 	el.loginLicensesBtn.addEventListener("click", openLicensesDialog);
@@ -2811,7 +2853,8 @@ function bindEvents() {
 		state.configUsersDismissed = true;
 		el.configUsersBanner.hidden = true;
 	});
-	el.passwordBtn.addEventListener("click", () => openPasswordDialog());
+	el.accountBtn.addEventListener("click", openAccountMenu);
+	el.configUsersRestart.addEventListener("click", requestRestart);
 	el.breadcrumbs.addEventListener("scroll", updateCrumbFades, {
 		passive: true,
 	});

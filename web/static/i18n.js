@@ -5,6 +5,7 @@
 
 const messages = {
 	en: {
+		account: "Account",
 		actions: "Actions",
 		applyToAll: "Apply to all remaining conflicts",
 		breadcrumbs: "Current folder",
@@ -12,13 +13,14 @@ const messages = {
 		cancelAll: "Cancel all",
 		cancelUpload: "Cancel upload of {0}",
 		changePassword: "Change password",
-		changePasswordShort: "Password",
 		clearFinished: "Clear finished",
 		clearSearch: "Clear search",
 		clearSelection: "Clear selection",
 		close: "Close",
 		configUsersBanner:
 			"{0} still has [[users]] entries. The users are kept in data_dir/.homefs-users.toml now, so these entries are ignored: please delete them.",
+		configUsersBannerRestart:
+			"{0} still has [[users]] entries. The users are kept in data_dir/.homefs-users.toml now, so these entries are ignored: please delete them, then restart the server.",
 		confirmNewPassword: "Confirm new password",
 		conflictMessage: "“{0}” already exists. Do you want to replace it?",
 		conflictTitle: "File already exists",
@@ -168,6 +170,23 @@ const messages = {
 		renamed: "Renamed “{0}” to “{1}”",
 		renameItem: "Rename {0}",
 		renameTitle: "Rename “{0}”",
+		restartConfirmMessage:
+			"HomeFS stops and starts again, which takes a few seconds and applies changes to the configuration file. Everybody is signed out.",
+		restartConfirmMessageKept:
+			"HomeFS stops and starts again, which takes a few seconds and applies changes to the configuration file. Sessions are kept in Redis, so nobody is signed out.",
+		restartDone: "The server was restarted. Please sign in again.",
+		restartDoneKept: "The server was restarted.",
+		restartFailed: "Could not restart the server: {0}",
+		restartNow: "Restart",
+		restartRefused:
+			"The server was not restarted because it would fail to start again. Fix the problem and try again: {0}",
+		restartServer: "Restart server",
+		restartTimeout:
+			"The server did not answer within a minute after the restart. Reload the page later, or check the server log.",
+		restartTitle: "Restart the server?",
+		restartUnavailable: "Restarting from the web UI is unavailable: {0}",
+		restartUploading: "Uploads in progress are cancelled.",
+		restartWaiting: "Restarting the server…",
 		restore: "Restore",
 		restoreConflict:
 			"Cannot restore “{0}”: its original location holds an item with the same name. Rename or move that item first.",
@@ -336,6 +355,7 @@ const messages = {
 		versionUpdatingLabel: "{0}, updating to {1}…",
 	},
 	ja: {
+		account: "アカウント",
 		actions: "操作",
 		applyToAll: "残りの競合すべてに適用する",
 		breadcrumbs: "現在のフォルダ",
@@ -343,13 +363,14 @@ const messages = {
 		cancelAll: "すべてキャンセル",
 		cancelUpload: "{0} のアップロードをキャンセル",
 		changePassword: "パスワードを変更",
-		changePasswordShort: "パスワード",
 		clearFinished: "完了分を消去",
 		clearSearch: "検索を解除",
 		clearSelection: "選択を解除",
 		close: "閉じる",
 		configUsersBanner:
 			"{0} にまだ [[users]] が残っています。ユーザーは data_dir/.homefs-users.toml で管理するようになったため、これらは使われません。削除してください。",
+		configUsersBannerRestart:
+			"{0} にまだ [[users]] が残っています。ユーザーは data_dir/.homefs-users.toml で管理するようになったため、これらは使われません。削除してからサーバーを再起動してください。",
 		confirmNewPassword: "新しいパスワード (確認)",
 		conflictMessage: "「{0}」は既に存在します。置き換えますか?",
 		conflictTitle: "同じ名前のファイルがあります",
@@ -500,6 +521,23 @@ const messages = {
 		renamed: "「{0}」の名前を「{1}」に変更しました",
 		renameItem: "{0} の名前を変更",
 		renameTitle: "「{0}」の名前を変更",
+		restartConfirmMessage:
+			"HomeFS をいったん停止して起動し直します。数秒かかり、設定ファイルの変更が反映されます。全員がログアウトされます。",
+		restartConfirmMessageKept:
+			"HomeFS をいったん停止して起動し直します。数秒かかり、設定ファイルの変更が反映されます。セッションは Redis に保存されているため、ログアウトはされません。",
+		restartDone: "サーバーを再起動しました。もう一度ログインしてください。",
+		restartDoneKept: "サーバーを再起動しました。",
+		restartFailed: "サーバーを再起動できませんでした: {0}",
+		restartNow: "再起動",
+		restartRefused:
+			"再起動すると起動に失敗するため、再起動しませんでした。問題を修正してからもう一度お試しください: {0}",
+		restartServer: "サーバーを再起動",
+		restartTimeout:
+			"再起動後 1 分以内にサーバーが応答しませんでした。しばらくしてからページを再読み込みするか、サーバーのログを確認してください。",
+		restartTitle: "サーバーを再起動しますか?",
+		restartUnavailable: "Web UI からの再起動は利用できません: {0}",
+		restartUploading: "進行中のアップロードは中断されます。",
+		restartWaiting: "サーバーを再起動しています…",
 		restore: "復元",
 		restoreConflict:
 			"「{0}」を復元できません。元の場所に同じ名前の項目があります。先にその項目の名前を変えるか移動してください。",

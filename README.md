@@ -81,7 +81,7 @@ docker compose up -d
 
 Uploaded files are stored in the Docker-managed `homefs-data` volume, one directory per user (`/data/<user>` inside the container, see [Users and their files](#users-and-their-files)).
 
-The image runs as UID/GID 10001 and listens on port 8080. Check the setup with `docker compose run --rm --no-deps homefs check-config`. Add more users the same way (`docker compose run --rm --no-deps homefs user add <name>`, then `docker compose restart homefs`), and reset a forgotten password with `docker compose run --rm --no-deps homefs user passwd <name>`, which applies at once. A `config.toml` of an older version that still has `[[users]]` entries keeps working: HomeFS copies them to the volume at startup and, since the file is read-only, asks admins in the log and the web UI to delete them.
+The image runs as UID/GID 10001 and listens on port 8080. Check the setup with `docker compose run --rm --no-deps homefs check-config`. Add more users the same way (`docker compose run --rm --no-deps homefs user add <name>`, then `docker compose restart homefs` or "Restart server" in the web UI), and reset a forgotten password with `docker compose run --rm --no-deps homefs user passwd <name>`, which applies at once. A `config.toml` of an older version that still has `[[users]]` entries keeps working: HomeFS copies them to the volume at startup and, since the file is read-only, asks admins in the log and the web UI to delete them.
 
 The web UI shows when a new release is available, but a container cannot update itself (the image sets `HOMEFS_DISABLE_SELF_UPDATE=1`). Pull the new image instead: `docker compose pull && docker compose up -d` (with `build: .`, check out the new release and run `docker compose up -d --build`). See [Updating](#updating).
 
@@ -96,7 +96,7 @@ The web UI shows when a new release is available, but a container cannot update 
 - Disk usage display.
 - A notice in the web UI when a new release is published, and for admins an "Update now" button that installs it (see [Updating](#updating)).
 - Share links for single files, with optional expiry, password and download limit. A separate public-only listener lets you share them over the Internet through Cloudflare Tunnel or Tailscale Funnel without exposing HomeFS itself.
-- Multiple users with bcrypt-hashed passwords, who can change their own password in the web UI. Each user has their own files; users can also share a directory, e.g. with a read-only guest.
+- Multiple users with bcrypt-hashed passwords, who can change their own password in the web UI. Admins can restart the server from the web UI, e.g. after editing the configuration. Each user has their own files; users can also share a directory, e.g. with a read-only guest.
 - Optionally, sessions in [Redis](#sessions-in-redis), so that restarts and updates sign nobody out and several instances can share them.
 - Login rate limiting, CSRF protection, strict Content-Security-Policy, and all file access is sandboxed to the signed-in user's directory (symlinks pointing outside are not followed, so nobody can reach another user's files).
   Failed logins are limited to 5 per 15 minutes per client address and per (user name, client address) pair, so an attacker cannot lock a user out from another address.
@@ -124,7 +124,7 @@ Then open <http://localhost:8080> and sign in.
 printf '%s\n' 'your-password' | homefs init -user alice -data /srv/homefs
 ```
 
-Add more users with `homefs user add`. It asks for the new user's password (twice on a terminal, or as one line from standard input) and adds the user to the [users file](#users-and-passwords). `-read-only` creates a user who can only browse and download, `-admin` a user who can [update HomeFS](#updating) from the web UI, `-home <dir>` sets the user's [home directory](#users-and-their-files) (e.g. to share another user's files), and `-config <file>` selects the configuration file, which tells where `data_dir` is (otherwise the search order below is used). Flags must come before the name. Restart the server to let the new user log in.
+Add more users with `homefs user add`. It asks for the new user's password (twice on a terminal, or as one line from standard input) and adds the user to the [users file](#users-and-passwords). `-read-only` creates a user who can only browse and download, `-admin` a user who can [update HomeFS](#updating) from the web UI, `-home <dir>` sets the user's [home directory](#users-and-their-files) (e.g. to share another user's files), and `-config <file>` selects the configuration file, which tells where `data_dir` is (otherwise the search order below is used). Flags must come before the name. Restart the server to let the new user log in (admins can do that in the web UI, see [Restarting from the web UI](#restarting-from-the-web-ui)).
 
 ```sh
 homefs user add bob                        # files in <data_dir>/bob
@@ -133,7 +133,7 @@ homefs user add -admin carol               # may update HomeFS from the web UI
 homefs user passwd bob                     # set a new password for bob
 ```
 
-Users change their own password with the key button in the header of the web UI.
+Users change their own password in the account menu of the web UI (click the user name in the header).
 
 ## Usage
 
@@ -230,7 +230,7 @@ enabled = true      # default true; false deletes files immediately
 retention_days = 30 # default 30; 0 keeps items until the trash is emptied
 ```
 
-Unknown keys are rejected so that typos are noticed. Run `homefs check-config` after editing the file. HomeFS never writes this file, except once to remove the `[[users]]` entries of an older version (see below); it may be read-only for the server. Restart the server to apply changes. Sessions are kept in memory unless [Redis](#sessions-in-redis) is configured, so a restart signs everybody out.
+Unknown keys are rejected so that typos are noticed. Run `homefs check-config` after editing the file. HomeFS never writes this file, except once to remove the `[[users]]` entries of an older version (see below); it may be read-only for the server. Restart the server to apply changes, e.g. with "Restart server" in the web UI (see [Restarting from the web UI](#restarting-from-the-web-ui)). Sessions are kept in memory unless [Redis](#sessions-in-redis) is configured, so a restart signs everybody out.
 
 ### Users and passwords
 
@@ -250,12 +250,21 @@ read_only = true # can browse and download, but not change anything
 home = "alice"   # optional: the directory below data_dir (default: the name)
 ```
 
-- To change their password, users open the key button in the header and enter the current password and the new one twice. Wrong current passwords count toward the same limits as failed logins.
+- To change their password, users click their name in the header, choose "Change password" and enter the current password and the new one twice. Wrong current passwords count toward the same limits as failed logins.
 - Changing a password, in the web UI, with `homefs user passwd` or by editing the file, ends every other session of that user at once (also those kept in [Redis](#sessions-in-redis)); the browser that changed it stays signed in. A running server reads the file again when it changes, so a new password needs no restart. New users need a restart, because their home directory is opened at startup. If the file cannot be read after an edit, the server logs a warning and keeps using the users it read before.
 - When `root` runs `homefs init`, `homefs user add` or `homefs user passwd`, a new users file gets the owner of `data_dir`, and an existing one keeps its owner and mode, so that the service can still read it.
 - The file lives next to the files of the users, so a backup of `data_dir` includes it.
 
 Older versions kept the users as `[[users]]` entries in the configuration file. At startup (and with `homefs user add` and `homefs user passwd`), HomeFS copies them to the users file if it does not exist yet, and removes them from the configuration file, keeping everything else including comments. If it may not write the configuration file (as with the [systemd](#systemd) units and [Docker](#docker)), the entries stay; they are ignored from then on, and HomeFS warns about them in the log at every start and to admins in the web UI until they are deleted by hand. `homefs check-config` tells where the users are read from.
+
+### Restarting from the web UI
+
+Admins (`admin = true`) find "Restart server" in the account menu (click the user name in the header), and in the notice about `[[users]]` entries left in the configuration file. After a confirmation, HomeFS answers, stops gracefully (like on `SIGTERM`: running requests may finish for up to 10 seconds, share links are saved) and executes its binary again with the same arguments and environment, in the same process, so that systemd and Docker keep tracking it. The configuration file, the users file and the certificates are read again, as on any start. The web UI waits for the new process and reloads the page.
+
+- The restart signs everybody out unless sessions are kept in [Redis](#sessions-in-redis), and cancels running uploads and downloads; the confirmation says so.
+- It only works on Linux. The account menu of admins tells why it is unavailable otherwise. Nothing needs to be set up: it works with the [systemd](#systemd) units, in [Docker](#docker) and when HomeFS runs by hand.
+- Before restarting, HomeFS checks what a start would read: the configuration file (with the `-config`, `-listen` and `-data` flags it runs with), the users file and the TLS certificate. If the server would not start again, e.g. because of an error in the edited configuration, it refuses, keeps running, and the web UI shows the error. Only errors after that check (e.g. the listen address is taken) make the new process exit like on any start; with the systemd units, `Restart=on-failure` starts it again every 5 seconds.
+- The API is `POST /api/restart` (admins only, with the `X-HomeFS-Request: 1` header), which answers `202`, or `409` with the error if the server would not start again.
 
 ### Sessions in Redis
 
