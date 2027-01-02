@@ -793,6 +793,6 @@ The license list shown in the web UI is generated from the module graph into `in
 go generate ./internal/licenses
 ```
 
-A test runs the generator and fails while the committed file is out of date. The generator needs the dependencies in the module cache (`go mod download`) and fails on a license it does not recognize, so that a person checks it.
+The pre-commit hook and CI run `go run ./internal/licenses/gen -check`, and a test does the same check; each fails while the committed file is out of date. The generator needs the dependencies in the module cache (`go mod download`) and fails on a license it does not recognize, so that a person checks it.
 
 Release builds can set the version with `-ldflags "-X github.com/aethiopicuschan/homefs/internal/cli.Version=v1.2.3"`. Otherwise the module version from the build information is shown.
